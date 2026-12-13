@@ -85,6 +85,7 @@ body {
 
 #drumBtn,
 #recBtn,
+#twoPlayerBtn,
 #jamBtn,
 .jam-actions button {
   padding: 0.35rem 0.75rem;
@@ -99,9 +100,15 @@ body {
 
 #drumBtn:hover,
 #recBtn:hover,
+#twoPlayerBtn:hover:not(:disabled),
 #jamBtn:hover,
 .jam-actions button:hover {
   background: #7dd3fc;
+}
+
+#twoPlayerBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 #jamPanel {

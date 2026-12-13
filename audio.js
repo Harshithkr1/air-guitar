@@ -24,8 +24,24 @@ export function createAudio(ctx) {
 
   // Cache one rendered { audioBuffer, rate } per frequency so plucks never allocate or compute DSP.
   const cache = new Map();
-  // Active voices keyed by `${playerId}:${stringIndex}` so players never choke each other's notes.
+  // Active voices keyed by `${playerId}:${stringIndex}` or `free:${voiceKey}` so players never choke each other's notes.
   const activeVoices = new Map();
+  const vibratoNodes = new Set();
+
+  function makeVibratoDepth() {
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.value = CONFIG.vibratoHz;
+    const depth = ctx.createGain();
+    depth.gain.value = 0;
+    osc.connect(depth);
+    osc.start();
+    vibratoNodes.add(depth);
+    return depth;
+  }
+
+  const freeVibratoDepth = makeVibratoDepth();
+  let lastFreeRate = 1;
 
   function renderPluck(freq) {
     const sr = ctx.sampleRate;
@@ -76,18 +92,67 @@ export function createAudio(ctx) {
     }
   }
 
+  function triggerVoice(voiceKey, freq, velocity = 1, vibratoDepth = null) {
+    if (!freq) return;
+
+    const now = ctx.currentTime;
+    const prev = activeVoices.get(voiceKey);
+    if (prev) {
+      prev.gain.gain.setTargetAtTime(0, now, VOICE_FADE_TAU_S);
+      prev.source.stop(now + VOICE_STOP_DELAY_S);
+    }
+
+    const { audioBuffer, rate } = getCached(freq);
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.playbackRate.value = rate;
+    if (vibratoDepth) {
+      vibratoDepth.connect(source.playbackRate);
+    }
+
+    const v = Math.max(0, Math.min(1, velocity));
+    const voiceGain = ctx.createGain();
+    voiceGain.gain.setValueAtTime(0.35 + 0.65 * v, now);
+
+    source.connect(voiceGain);
+    voiceGain.connect(masterGain);
+
+    const voice = { source, gain: voiceGain, muted: false };
+    activeVoices.set(voiceKey, voice);
+    source.onended = () => {
+      if (vibratoDepth) {
+        try {
+          vibratoDepth.disconnect(source.playbackRate);
+        } catch {
+          // Ignore if already disconnected.
+        }
+      }
+      if (activeVoices.get(voiceKey) === voice) {
+        activeVoices.delete(voiceKey);
+      }
+    };
+
+    source.start(now);
+    return rate;
+  }
+
+  function silenceVoices(prefix, tauSeconds, stopDelaySeconds) {
+    const now = ctx.currentTime;
+    for (const [key, voice] of activeVoices) {
+      if (prefix && !key.startsWith(prefix)) continue;
+      if (voice.muted) continue;
+      voice.muted = true;
+      voice.gain.gain.setTargetAtTime(0, now, tauSeconds);
+      voice.source.stop(now + stopDelaySeconds);
+    }
+  }
+
   function createPlayer(playerId) {
     let tuning = [...E_MINOR_TUNING];
     let lastRate = 1;
 
     // Dedicated 5.5 Hz LFO per player so one player's vibrato never bends the other player's strings.
-    const vibratoOsc = ctx.createOscillator();
-    vibratoOsc.type = 'sine';
-    vibratoOsc.frequency.value = CONFIG.vibratoHz;
-    const vibratoDepth = ctx.createGain();
-    vibratoDepth.gain.value = 0;
-    vibratoOsc.connect(vibratoDepth);
-    vibratoOsc.start();
+    const vibratoDepth = makeVibratoDepth();
 
     function setTuning(freqs) {
       tuning = [...freqs];
@@ -95,56 +160,12 @@ export function createAudio(ctx) {
     }
 
     function pluck(stringIndex, velocity = 1) {
-      const freq = tuning[stringIndex];
-      if (!freq) return;
-
-      const voiceKey = `${playerId}:${stringIndex}`;
-      const now = ctx.currentTime;
-      const prev = activeVoices.get(voiceKey);
-      if (prev) {
-        prev.gain.gain.setTargetAtTime(0, now, VOICE_FADE_TAU_S);
-        prev.source.stop(now + VOICE_STOP_DELAY_S);
-      }
-
-      const { audioBuffer, rate } = getCached(freq);
-      lastRate = rate;
-      const source = ctx.createBufferSource();
-      source.buffer = audioBuffer;
-      source.playbackRate.value = rate;
-      vibratoDepth.connect(source.playbackRate);
-
-      const v = Math.max(0, Math.min(1, velocity));
-      const voiceGain = ctx.createGain();
-      voiceGain.gain.setValueAtTime(0.35 + 0.65 * v, now);
-
-      source.connect(voiceGain);
-      voiceGain.connect(masterGain);
-
-      const voice = { source, gain: voiceGain, muted: false };
-      activeVoices.set(voiceKey, voice);
-      source.onended = () => {
-        try {
-          vibratoDepth.disconnect(source.playbackRate);
-        } catch {
-          // Ignore if already disconnected.
-        }
-        if (activeVoices.get(voiceKey) === voice) {
-          activeVoices.delete(voiceKey);
-        }
-      };
-
-      source.start(now);
+      const rate = triggerVoice(`${playerId}:${stringIndex}`, tuning[stringIndex], velocity, vibratoDepth);
+      if (rate) lastRate = rate;
     }
 
     function muteAll() {
-      const now = ctx.currentTime;
-      const prefix = `${playerId}:`;
-      for (const [key, voice] of activeVoices) {
-        if (!key.startsWith(prefix) || voice.muted) continue;
-        voice.muted = true;
-        voice.gain.gain.setTargetAtTime(0, now, CONFIG.muteTauSeconds);
-        voice.source.stop(now + 0.2);
-      }
+      silenceVoices(`${playerId}:`, CONFIG.muteTauSeconds, 0.2);
     }
 
     function setVibrato(cents) {
@@ -159,6 +180,28 @@ export function createAudio(ctx) {
   // Default single-player voice bank for backwards compatibility.
   const defaultPlayer = createPlayer('A');
   preload(E_MINOR_TUNING);
+
+  function pluckFreq(freq, velocity = 1, voiceKey = freq) {
+    const rate = triggerVoice(`free:${voiceKey}`, freq, velocity, freeVibratoDepth);
+    if (rate) lastFreeRate = rate;
+  }
+
+  function muteAllVoices() {
+    silenceVoices(null, CONFIG.muteTauSeconds, 0.2);
+  }
+
+  function fadeOutAll(durationSec = 0.05) {
+    silenceVoices(null, durationSec / 3, durationSec * 2);
+  }
+
+  function setAllVibrato(cents) {
+    const clamped = Math.max(0, Math.min(CONFIG.vibratoMaxCents, cents));
+    const depth = lastFreeRate * (Math.pow(2, clamped / 1200) - 1);
+    const now = ctx.currentTime;
+    for (const node of vibratoNodes) {
+      node.gain.setTargetAtTime(depth, now, 0.05);
+    }
+  }
 
   function playFrequency(freq, velocity = 1) {
     const { audioBuffer, rate } = getCached(freq);
@@ -178,7 +221,11 @@ export function createAudio(ctx) {
   return {
     preload,
     createPlayer,
+    pluckFreq,
     playFrequency,
+    muteAllVoices,
+    fadeOutAll,
+    setAllVibrato,
     setTuning: defaultPlayer.setTuning,
     pluck: defaultPlayer.pluck,
     muteAll: defaultPlayer.muteAll,

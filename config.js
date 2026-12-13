@@ -42,6 +42,16 @@ export const CONFIG = {
   // Distinct neon palettes for Player A (cyan) and Player B (pink/amber).
   playerAHues: [180, 190, 200, 175, 195],
   playerBHues: [325, 340, 35, 45, 315],
-  // Active tuning mode: 'chords' or 'pentatonic' (toggled with key P).
-  mode: 'chords',
+  // Pinch detector thresholds (gap / palm) with hysteresis.
+  pinchOn: 0.25,
+  pinchOff: 0.35,
+  // Free-string editor limits and geometry (fractions of frame width W).
+  maxStrings: 8,
+  minLength: 0.05,
+  endGrabRadius: 0.04,
+  snapDistance: 0.05,
+  // Top-level interaction mode: 'free' or 'hands' (toggled with key M).
+  mode: 'free',
+  // Sub-mode in 'hands' mode: 'chords' or 'pentatonic' (toggled with key P).
+  tuningMode: 'chords',
 };

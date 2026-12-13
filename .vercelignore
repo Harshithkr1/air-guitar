@@ -1,0 +1,8 @@
+.git
+.gitignore
+.vercel
+air_guitar.py
+venv
+hand_landmarker.task
+*.mp4
+*.webm
