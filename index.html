@@ -13,6 +13,23 @@
     <video id="cam" autoplay muted playsinline></video>
     <canvas id="fxCanvas"></canvas>
     <canvas id="hudCanvas"></canvas>
+    <div id="drumBar" hidden>
+      <button id="drumBtn" type="button">Start drums</button>
+      <label for="bpmRange">BPM <span id="bpmVal">100</span></label>
+      <input id="bpmRange" type="range" min="90" max="120" step="1" value="100">
+      <button id="recBtn" type="button">Record</button>
+      <button id="jamBtn" type="button">Jam</button>
+    </div>
+    <section id="jamPanel" hidden>
+      <div class="jam-actions">
+        <button id="offerBtn" type="button">Create Offer</button>
+        <button id="acceptOfferBtn" type="button">Accept Offer</button>
+        <button id="acceptAnswerBtn" type="button">Connect Answer</button>
+        <button id="closeJamBtn" type="button">Close</button>
+      </div>
+      <textarea id="sdpText" rows="4" placeholder="Paste offer or answer here..."></textarea>
+      <div id="jamStatus">Not connected</div>
+    </section>
     <button id="startBtn" type="button">Start camera</button>
     <!-- role="status" lets screen readers announce camera/status messages politely -->
     <div id="msg" role="status"></div>

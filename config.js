@@ -1,0 +1,47 @@
+// Tunable parameters shared across modules so timing and feel can be adjusted in one place.
+export const CONFIG = {
+  // Weight of the new sample in the exponential moving average (0..1).
+  smoothing: 0.6,
+  // How long (ms) to keep showing the last strings after a hand disappears.
+  holdMs: 150,
+  // Half-width (px) around each string where side state does not flip, preventing noise triggers.
+  deadbandPx: 8,
+  // Extra distance (px) past endpoints A and B that still counts as touching the string.
+  endTolerancePx: 30,
+  // Minimum time (ms) between consecutive plucks on the same string.
+  debounceMs: 80,
+  // Pluck speed (px/s) that maps to full note velocity (1.0).
+  fullVelocitySpeed: 1000,
+  // Neon hue (HSL degrees) for each of the five strings.
+  fxHues: [180, 200, 320, 45, 140],
+  // Caps prevent unbounded draw cost during rapid strumming.
+  maxTrails: 30,
+  maxSparkles: 300,
+  // EMA weight and band-edge hysteresis (fraction of frame height) for chord selection.
+  chordSmoothing: 0.3,
+  chordHysteresis: 0.04,
+  // When true, feed MediaPipe a 640x360 offscreen copy to boost detection FPS on slower GPUs/CPUs.
+  downscaleDetection: false,
+  // Drum bus gain and tempo bounds.
+  drumGain: 0.5,
+  drumDefaultBpm: 100,
+  drumMinBpm: 90,
+  drumMaxBpm: 120,
+  // Palm-mute pinch thresholds (fraction of chord palm size 0->9) and post-release guard.
+  pinchEngageRatio: 0.25,
+  pinchReleaseRatio: 0.35,
+  muteTauSeconds: 0.03,
+  muteCooldownMs: 150,
+  // Vibrato LFO and wrist-speed mapping.
+  vibratoHz: 5.5,
+  vibratoSmoothing: 0.35,
+  vibratoFullSpeedPx: 600,
+  vibratoMaxCents: 30,
+  // Maximum hands tracked simultaneously (2 players x 2 hands).
+  numHands: 4,
+  // Distinct neon palettes for Player A (cyan) and Player B (pink/amber).
+  playerAHues: [180, 190, 200, 175, 195],
+  playerBHues: [325, 340, 35, 45, 315],
+  // Active tuning mode: 'chords' or 'pentatonic' (toggled with key P).
+  mode: 'chords',
+};
