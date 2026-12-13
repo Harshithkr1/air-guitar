@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Air Guitar</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Single 16:9 stage holding video, drawing layers, and UI overlays -->
+  <main class="stage">
+    <!-- playsinline prevents mobile browsers from forcing fullscreen video -->
+    <video id="cam" autoplay muted playsinline></video>
+    <canvas id="fxCanvas"></canvas>
+    <canvas id="hudCanvas"></canvas>
+    <button id="startBtn" type="button">Start camera</button>
+    <!-- role="status" lets screen readers announce camera/status messages politely -->
+    <div id="msg" role="status"></div>
+  </main>
+  <!-- type="module" enables ES module imports and defers execution until HTML is parsed -->
+  <script type="module" src="main.js"></script>
+</body>
+</html>
