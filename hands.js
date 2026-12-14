@@ -8,6 +8,11 @@ const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/w
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
+console.log('[Hands 1-2] tasks-vision@0.10.21 imported', {
+  hasHandLandmarker: Boolean(HandLandmarker),
+  hasFilesetResolver: Boolean(FilesetResolver),
+});
+
 /**
  * Loads MediaPipe's WebAssembly runtime and HandLandmarker model.
  * Tries GPU acceleration first and falls back to CPU if WebGL/GPU init fails.
@@ -16,10 +21,13 @@ export async function createHandTracker() {
   const msg = document.getElementById('msg');
   if (msg) msg.textContent = 'Loading hand model...';
 
+  console.log('[Hands 3] Loading WASM:', WASM_URL);
   const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+  console.log('[Hands 3] WASM fileset ready');
 
   for (const delegate of ['GPU', 'CPU']) {
     try {
+      console.log('[Hands 4-5] Loading model:', MODEL_URL, 'delegate:', delegate);
       const landmarker = await HandLandmarker.createFromOptions(vision, {
         baseOptions: {
           modelAssetPath: MODEL_URL,
@@ -29,11 +37,15 @@ export async function createHandTracker() {
         runningMode: 'VIDEO',
         numHands: CONFIG.numHands,
       });
-      console.log(`HandLandmarker delegate: ${delegate}`);
+      console.log(`[Hands 5] HandLandmarker ready, active delegate: ${delegate}`);
       if (msg && msg.textContent === 'Loading hand model...') msg.textContent = '';
       return landmarker;
     } catch (err) {
-      if (delegate === 'CPU') throw err;
+      console.warn(`[Hands 5] Delegate ${delegate} failed:`, err);
+      if (delegate === 'CPU') {
+        console.error('[Hands 6] Model/CDN load failed (check Network tab or try a hotspot):', err);
+        throw err;
+      }
     }
   }
 }

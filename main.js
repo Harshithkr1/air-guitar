@@ -379,6 +379,8 @@ let debugLogLastMs = 0;
 let debugFrameMsSum = 0;
 let debugFrameCount = 0;
 let lastVideoTime = -1;
+let loggedFirstDetect = false;
+let loggedFirstHand = false;
 let detectedHands = [];
 let assignedPairs = [null, null];
 let pinchStates = [];
@@ -1038,8 +1040,19 @@ function drawFrame() {
       detectSource = detectCanvas;
     }
     const result = landmarker.detectForVideo(detectSource, now);
+    if (!loggedFirstDetect) {
+      loggedFirstDetect = true;
+      console.log('[Hands 6] First detectForVideo frame:', { w, h, readyState: video.readyState });
+    }
     const split = assignPlayers(result, w, h);
     detectedHands = split.hands;
+    if (!loggedFirstHand && detectedHands.length > 0) {
+      loggedFirstHand = true;
+      console.log('[Hands 6] First skeleton detected:', {
+        hands: detectedHands.length,
+        landmarks: detectedHands[0].length,
+      });
+    }
     assignedPairs =
       CONFIG.mode === 'hands'
         ? [split.playerA, twoPlayerMode ? split.playerB : null]
@@ -1354,6 +1367,7 @@ startBtn.addEventListener('click', async () => {
       introStartMs = performance.now();
     }
   } catch (err) {
+    console.error('[AirGuitar] Start/tracking error:', err);
     msg.textContent = ERROR_MESSAGES[err.name] || `${err.name}: ${err.message}`;
     startBtn.hidden = false;
   }
