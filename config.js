@@ -20,6 +20,9 @@ export const CONFIG = {
   // EMA weight and band-edge hysteresis (fraction of frame height) for chord selection.
   chordSmoothing: 0.3,
   chordHysteresis: 0.04,
+  // Requested webcam resolution (ideal hint; e.g. 1280x720 or 960x540).
+  cameraWidth: 1280,
+  cameraHeight: 720,
   // When true, feed MediaPipe a 640x360 offscreen copy to boost detection FPS on slower GPUs/CPUs.
   downscaleDetection: false,
   // Drum bus gain and tempo bounds.
@@ -54,8 +57,8 @@ export const CONFIG = {
   mode: 'free',
   // Sub-mode in 'hands' mode: 'chords' or 'pentatonic' (toggled with key P).
   tuningMode: 'chords',
-  // Skeleton style: 'demo' (green/red) or 'mono' (1px white bones + lime joints), toggled with key K.
-  skeleton: 'demo',
+  // Skeleton style: 'off', 'demo' (green/red), or 'mono' (1px white bones + lime joints), cycled with K.
+  skeleton: 'off',
   // Wave glow palette ('lime' | 'spectrum', toggled with G) and dual-pass bloom toggle (key B).
   glowMode: 'lime',
   bloom: true,

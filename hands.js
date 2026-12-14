@@ -90,7 +90,7 @@ export function assignPlayers(result, width, height) {
  * Draws the 21 hand joints and bone connections onto a 2D canvas context.
  */
 export function drawSkeleton(ctx, points) {
-  if (!points || points.length === 0) return;
+  if (!points || points.length === 0 || CONFIG.skeleton === 'off') return;
 
   const mono = CONFIG.skeleton === 'mono';
   ctx.save();

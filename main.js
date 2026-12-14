@@ -63,9 +63,39 @@ const REC_MIME_TYPES = [
 
 const ERROR_MESSAGES = {
   NotAllowedError: 'Camera blocked. Click the camera icon in the address bar, allow access, then press Start.',
+  SecurityError: 'Camera blocked by browser security settings. Use http://localhost:8000 or HTTPS and allow access.',
   NotFoundError: 'No camera found.',
   NotReadableError: 'Another app is using the camera. Close Zoom, Teams or other tabs and try again.',
 };
+
+async function logCameraDiagnostics() {
+  console.log('[Camera 1] Origin check:', {
+    href: window.location.href,
+    protocol: window.location.protocol,
+    isSecureContext: window.isSecureContext,
+    hasMediaDevices: Boolean(navigator.mediaDevices?.getUserMedia),
+  });
+  console.log('[Camera 3] Video element attributes:', {
+    muted: video.muted,
+    playsInline: video.playsInline,
+    autoplay: video.autoplay,
+  });
+  try {
+    if (navigator.permissions?.query) {
+      const status = await navigator.permissions.query({ name: 'camera' });
+      console.log('[Camera 5] Browser camera permission state:', status.state);
+    }
+  } catch {
+    console.log('[Camera 5] navigator.permissions camera query not supported in this browser.');
+  }
+}
+
+logCameraDiagnostics();
+
+if (window.location.protocol === 'file:' || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+  msg.textContent =
+    'Camera requires http://localhost:8000 or HTTPS (not file://). Serve with: py -m http.server 8000';
+}
 
 const HANDS_INTRO_LINES = [
   'Show both hands (or 4 hands for 2 players)',
@@ -82,7 +112,23 @@ const FREE_INTRO_LINES = [
 const INTRO_DURATION_MS = 15000;
 const INSTRUMENT_STORAGE_KEY = 'airguitar.instrument';
 const VOICES_STORAGE_KEY = 'airguitar.voices';
+const SKELETON_STORAGE_KEY = 'airguitar.skeleton';
+const SKELETON_STYLES = ['off', 'demo', 'mono'];
 const SHORT_BY_ID = new Map(INSTRUMENTS.map((inst) => [inst.id, inst.short]));
+
+function loadSavedSkeleton() {
+  try {
+    const saved = window.localStorage.getItem(SKELETON_STORAGE_KEY);
+    if (SKELETON_STYLES.includes(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return 'off';
+}
+
+CONFIG.skeleton = loadSavedSkeleton();
 
 function loadSavedVoices() {
   try {
@@ -357,6 +403,7 @@ const freeStrum = createStrumDetector(CONFIG);
 const freeFx = createFx();
 const freeTipSmooth = new Map();
 const pluckLatencies = [];
+const detectToSoundLatencies = [];
 
 let landmarker = null;
 let audio = null;
@@ -379,6 +426,7 @@ let debugLogLastMs = 0;
 let debugFrameMsSum = 0;
 let debugFrameCount = 0;
 let lastVideoTime = -1;
+let frameDetectStartMs = 0;
 let loggedFirstDetect = false;
 let loggedFirstHand = false;
 let detectedHands = [];
@@ -386,6 +434,7 @@ let assignedPairs = [null, null];
 let pinchStates = [];
 let twoPlayerMode = false;
 let debugOverlay = false;
+let skeletonToastUntil = 0;
 let pluckCount = 0;
 let freePluckCount = 0;
 let lastNoteName = '--';
@@ -460,7 +509,14 @@ window.addEventListener('keydown', (e) => {
     const next = INSTRUMENTS[(idx + step + INSTRUMENTS.length) % INSTRUMENTS.length];
     selectInstrument(next.id);
   } else if (e.key === 'k' || e.key === 'K') {
-    CONFIG.skeleton = CONFIG.skeleton === 'demo' ? 'mono' : 'demo';
+    const idx = SKELETON_STYLES.indexOf(CONFIG.skeleton);
+    CONFIG.skeleton = SKELETON_STYLES[(idx + 1) % SKELETON_STYLES.length];
+    skeletonToastUntil = performance.now() + 1500;
+    try {
+      window.localStorage.setItem(SKELETON_STORAGE_KEY, CONFIG.skeleton);
+    } catch {
+      // Ignore storage errors.
+    }
   } else if (e.key === 'g' || e.key === 'G') {
     CONFIG.glowMode = CONFIG.glowMode === 'lime' ? 'spectrum' : 'lime';
   } else if (e.key === 'b' || e.key === 'B') {
@@ -667,13 +723,21 @@ function buildFreeTips(hands, pinches, frameWidth) {
   return tips;
 }
 
-function logLatencyBatch() {
-  const sorted = [...pluckLatencies].sort((a, b) => a - b);
+function medianOf(arr) {
+  const sorted = [...arr].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  const medianMs = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function logLatencyBatch() {
+  const medianPluckMs = medianOf(pluckLatencies);
   pluckLatencies.length = 0;
 
-  const summary = { medianPluckMs: Number(medianMs.toFixed(3)) };
+  const summary = { medianPluckMs: Number(medianPluckMs.toFixed(3)) };
+  if (detectToSoundLatencies.length > 0) {
+    summary.medianDetectToSoundMs = Number(medianOf(detectToSoundLatencies).toFixed(2));
+    detectToSoundLatencies.length = 0;
+  }
   if (audioCtx && typeof audioCtx.baseLatency === 'number') {
     summary.baseLatencyMs = Number((audioCtx.baseLatency * 1000).toFixed(2));
   }
@@ -681,6 +745,17 @@ function logLatencyBatch() {
     summary.outputLatencyMs = Number((audioCtx.outputLatency * 1000).toFixed(2));
   }
   console.log('Latency (ms):', summary);
+}
+
+function recordPluckTiming(pluckStartMs) {
+  const after = performance.now();
+  pluckLatencies.push(after - pluckStartMs);
+  if (frameDetectStartMs > 0) {
+    detectToSoundLatencies.push(after - frameDetectStartMs);
+  }
+  if (pluckLatencies.length >= 20) {
+    logLatencyBatch();
+  }
 }
 
 function updatePlayer(player, pair, detected, w, h, now, dtSeconds) {
@@ -756,10 +831,7 @@ function updatePlayer(player, pair, detected, w, h, now, dtSeconds) {
       if (player.voice) {
         const t0 = performance.now();
         player.voice.pluck(ev.string, velocity, ev.string);
-        pluckLatencies.push(performance.now() - t0);
-        if (pluckLatencies.length >= 20) {
-          logLatencyBatch();
-        }
+        recordPluckTiming(t0);
       }
     }
   }
@@ -894,6 +966,13 @@ function drawHud(handCount, nowMs) {
     hudCtx.textBaseline = 'top';
     hudCtx.fillStyle = '#8b8d84';
     hudCtx.fillText('SHOW BOTH HANDS', w / 2, pad);
+  }
+
+  if (nowMs < skeletonToastUntil) {
+    hudCtx.textAlign = 'center';
+    hudCtx.textBaseline = 'top';
+    hudCtx.fillStyle = '#d6f04a';
+    hudCtx.fillText(`SKELETON ${CONFIG.skeleton.toUpperCase()}`, w / 2, pad + lineH);
   }
 
   // Pinch rings on hudCanvas in 'free' mode: white on open index tip, lime ring + center dot on pinch point.
@@ -1039,6 +1118,7 @@ function drawFrame() {
       detectCtx.drawImage(video, 0, 0, detectCanvas.width, detectCanvas.height);
       detectSource = detectCanvas;
     }
+    frameDetectStartMs = performance.now();
     const result = landmarker.detectForVideo(detectSource, now);
     if (!loggedFirstDetect) {
       loggedFirstDetect = true;
@@ -1133,7 +1213,9 @@ function drawFrame() {
             net.sendPluck(str.freq, velocity);
           }
           if (audio) {
+            const t0 = performance.now();
             audio.pluckFreq(str.freq, velocity, str.id, str.slot);
+            recordPluckTiming(t0);
           }
         }
       }
@@ -1301,7 +1383,15 @@ startBtn.addEventListener('click', async () => {
   msg.textContent = '';
   startBtn.hidden = true;
 
+  let createdStream = null;
   try {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      throw Object.assign(
+        new Error('Open over http://localhost:8000 or HTTPS (not file://).'),
+        { name: 'SecurityError' }
+      );
+    }
+
     // Create and resume AudioContext directly inside the Start click gesture before async camera/model awaits.
     if (!audio) {
       audioCtx = new AudioContext({ latencyHint: 'interactive' });
@@ -1347,12 +1437,29 @@ startBtn.addEventListener('click', async () => {
     }
 
     if (!video.srcObject) {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      console.log('[Camera 4] Requesting getUserMedia...');
+      createdStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: CONFIG.cameraWidth },
+          height: { ideal: CONFIG.cameraHeight },
+          facingMode: 'user',
+        },
         audio: false,
       });
-      video.srcObject = stream;
+      const track = createdStream.getVideoTracks()[0];
+      console.log('[Camera 4] Camera stream acquired:', {
+        label: track?.label,
+        readyState: track?.readyState,
+        muted: track?.muted,
+      });
+      video.srcObject = createdStream;
       await video.play();
+      console.log('[Camera 3] video.play() resolved:', {
+        paused: video.paused,
+        readyState: video.readyState,
+        videoWidth: video.videoWidth,
+        videoHeight: video.videoHeight,
+      });
     }
 
     if (!landmarker) {
@@ -1367,8 +1474,18 @@ startBtn.addEventListener('click', async () => {
       introStartMs = performance.now();
     }
   } catch (err) {
-    console.error('[AirGuitar] Start/tracking error:', err);
-    msg.textContent = ERROR_MESSAGES[err.name] || `${err.name}: ${err.message}`;
+    // Release a half-opened stream if video.play() failed so retrying Start can request the camera again.
+    if (createdStream && video.paused) {
+      for (const t of createdStream.getTracks()) t.stop();
+      video.srcObject = null;
+    }
+    const friendly = ERROR_MESSAGES[err.name] || `${err.name}: ${err.message}`;
+    console.error('[Camera 2] Camera/start failure:', {
+      name: err.name,
+      message: err.message,
+      friendly,
+    });
+    msg.textContent = friendly;
     startBtn.hidden = false;
   }
 });
