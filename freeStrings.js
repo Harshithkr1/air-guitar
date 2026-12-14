@@ -28,7 +28,9 @@ function findNearestEnd(point, strings, maxDistPx, { excludeId = null, isTaken =
 
 function snapPoint(point, strings, excludeId, snapDistPx) {
   const match = findNearestEnd(point, strings, snapDistPx, { excludeId });
-  return match ? { x: match.pt.x, y: match.pt.y } : { x: point.x, y: point.y };
+  return match
+    ? { pt: { x: match.pt.x, y: match.pt.y }, snapped: true }
+    : { pt: { x: point.x, y: point.y }, snapped: false };
 }
 
 /**
@@ -54,16 +56,18 @@ export function createFreeStrings(config) {
     return false;
   }
 
-  function commitString(a, b, minLenPx, snapDistPx, W, nowMs) {
-    const snappedA = snapPoint(a, strings, null, snapDistPx);
-    const snappedB = snapPoint(b, strings, null, snapDistPx);
-    const lengthPx = dist(snappedA, snappedB);
+  function commitString(a, b, minLenPx, snapDistPx, W, nowMs, snappedPoints) {
+    const resA = snapPoint(a, strings, null, snapDistPx);
+    const resB = snapPoint(b, strings, null, snapDistPx);
+    const lengthPx = dist(resA.pt, resB.pt);
     if (lengthPx < minLenPx) return null;
+    if (resA.snapped) snappedPoints.push(resA.pt);
+    if (resB.snapped) snappedPoints.push(resB.pt);
     if (strings.length >= config.maxStrings) {
       strings.shift();
     }
     const { midi, freq } = pitchForLength(lengthPx, W);
-    const created = { id: nextId, a: snappedA, b: snappedB, born: nowMs, midi, freq };
+    const created = { id: nextId, a: resA.pt, b: resB.pt, born: nowMs, midi, freq };
     strings.push(created);
     nextId += 1;
     return created;
@@ -75,6 +79,7 @@ export function createFreeStrings(config) {
     const snapDistPx = config.snapDistance * W;
     const byId = new Map((pinches ?? []).map((p) => [p.id, p]));
     const committed = [];
+    const snappedPoints = [];
 
     // 1. Update or release active endpoint grabs.
     for (const [handId, grab] of [...grabs.entries()]) {
@@ -87,11 +92,13 @@ export function createFreeStrings(config) {
       const str = strings[idx];
       if (!p || !p.pinching || p.justEnded) {
         const released = p ? p.point : str[grab.endKey];
-        str[grab.endKey] = snapPoint(released, strings, str.id, snapDistPx);
+        const snapRes = snapPoint(released, strings, str.id, snapDistPx);
+        str[grab.endKey] = snapRes.pt;
         const lengthPx = dist(str.a, str.b);
         if (lengthPx < minLenPx) {
           strings.splice(idx, 1);
         } else {
+          if (snapRes.snapped) snappedPoints.push(snapRes.pt);
           const { midi, freq } = pitchForLength(lengthPx, W);
           str.midi = midi;
           str.freq = freq;
@@ -110,7 +117,7 @@ export function createFreeStrings(config) {
       if (pB) draft.b = { x: pB.point.x, y: pB.point.y };
 
       if (!pA || !pA.pinching || pA.justEnded || !pB || !pB.pinching || pB.justEnded) {
-        const created = commitString(draft.a, draft.b, minLenPx, snapDistPx, W, nowMs);
+        const created = commitString(draft.a, draft.b, minLenPx, snapDistPx, W, nowMs, snappedPoints);
         if (created) committed.push(created);
         draft = null;
       }
@@ -147,7 +154,7 @@ export function createFreeStrings(config) {
       }
     }
 
-    return { strings, draft, committed };
+    return { strings, draft, committed, snappedPoints };
   }
 
   function removeLast() {
@@ -184,7 +191,7 @@ export function createFreeStrings(config) {
   };
 }
 
-function strokeStringWithEnds(ctx, a, b, color, lineWidth, drawTicks = false, tickAlpha = 0.6) {
+function strokeStringWithEnds(ctx, a, b, color, lineWidth, drawTicks = false, tickAlpha = 0.6, endColor = null) {
   ctx.strokeStyle = color;
   ctx.lineWidth = lineWidth;
   ctx.beginPath();
@@ -211,11 +218,11 @@ function strokeStringWithEnds(ctx, a, b, color, lineWidth, drawTicks = false, ti
         ctx.lineTo(cx + nx, cy + ny);
       }
       ctx.stroke();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = lineWidth;
     }
   }
 
+  ctx.strokeStyle = endColor ?? color;
+  ctx.lineWidth = 1.5;
   for (const pt of [a, b]) {
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 5, 0, Math.PI * 2);
@@ -224,9 +231,9 @@ function strokeStringWithEnds(ctx, a, b, color, lineWidth, drawTicks = false, ti
 }
 
 /**
- * Draws committed resting strings as ruled white lines (dimmed while vibrating) and grabbed/draft strings in orange.
+ * Draws committed resting strings as ruled white lines (dimmed while vibrating) and grabbed/draft strings in lime.
  */
-export function drawFreeStrings(ctx, freeStrings, vibratingIds = null) {
+export function drawFreeStrings(ctx, freeStrings, activeVibrations = null) {
   if (!freeStrings) return;
   const { strings, draft } = freeStrings;
   if (strings.length === 0 && !draft) return;
@@ -235,15 +242,26 @@ export function drawFreeStrings(ctx, freeStrings, vibratingIds = null) {
   for (const str of strings) {
     const grabbed = freeStrings.isGrabbed ? freeStrings.isGrabbed(str.id) : false;
     if (grabbed) {
-      strokeStringWithEnds(ctx, str.a, str.b, '#ff9f1c', 2, false);
+      strokeStringWithEnds(ctx, str.a, str.b, '#d6f04a', 2, false);
     } else {
-      const vibrating = vibratingIds ? vibratingIds.has(str.id) : false;
-      const alpha = vibrating ? 0.25 : 0.9;
-      strokeStringWithEnds(ctx, str.a, str.b, `rgba(255, 255, 255, ${alpha})`, 1.5, true, vibrating ? 0.25 : 0.6);
+      const active = activeVibrations ? activeVibrations.get(str.id) : null;
+      const lineAlpha = active ? 0.35 : 0.9;
+      const tickAlpha = active ? 0.2 : 0.6;
+      const endColor = active ? `hsl(${active.hue} 95% ${70 + 18 * active.decay}%)` : 'rgba(255, 255, 255, 0.9)';
+      strokeStringWithEnds(
+        ctx,
+        str.a,
+        str.b,
+        `rgba(255, 255, 255, ${lineAlpha})`,
+        1.5,
+        true,
+        tickAlpha,
+        endColor
+      );
     }
   }
   if (draft) {
-    strokeStringWithEnds(ctx, draft.a, draft.b, '#ff9f1c', 2, false);
+    strokeStringWithEnds(ctx, draft.a, draft.b, '#d6f04a', 2, false);
   }
   ctx.restore();
 }

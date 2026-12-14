@@ -54,4 +54,30 @@ export const CONFIG = {
   mode: 'free',
   // Sub-mode in 'hands' mode: 'chords' or 'pentatonic' (toggled with key P).
   tuningMode: 'chords',
+  // Skeleton style: 'demo' (green/red) or 'mono' (1px white bones + lime joints), toggled with key K.
+  skeleton: 'demo',
+  // Wave glow palette ('lime' | 'spectrum', toggled with G) and dual-pass bloom toggle (key B).
+  glowMode: 'lime',
+  bloom: true,
+  // Fixed-size spark ring buffer and physics constants (V3).
+  sparks: {
+    poolSize: 800,
+    baseCount: 22,
+    speedCount: 38,
+    maxSpeedNorm: 1400,
+    angleSpread: 1.2,
+    baseVel: 140,
+    burstVel: 620,
+    liftVy: 40,
+    minLife: 0.35,
+    lifeRange: 0.6,
+    minSize: 1.1,
+    sizeRange: 1.9,
+    hueJitter: 7,
+    drag: 2.3,
+    gravity: 300,
+    maxDt: 0.05,
+    tailSeconds: 0.04,
+    minTailPx: 2,
+  },
 };

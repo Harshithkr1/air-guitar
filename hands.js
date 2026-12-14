@@ -80,9 +80,10 @@ export function assignPlayers(result, width, height) {
 export function drawSkeleton(ctx, points) {
   if (!points || points.length === 0) return;
 
+  const mono = CONFIG.skeleton === 'mono';
   ctx.save();
-  ctx.strokeStyle = '#27e06a';
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = mono ? 'rgba(255, 255, 255, 0.6)' : '#27e06a';
+  ctx.lineWidth = mono ? 1 : 2.5;
   ctx.beginPath();
   for (const { start, end } of HandLandmarker.HAND_CONNECTIONS) {
     const a = points[start];
@@ -93,10 +94,11 @@ export function drawSkeleton(ctx, points) {
   }
   ctx.stroke();
 
-  ctx.fillStyle = '#ff3b3b';
+  ctx.fillStyle = mono ? '#d6f04a' : '#ff3b3b';
+  const jointRadius = mono ? 2.5 : 4;
   for (const pt of points) {
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, jointRadius, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();

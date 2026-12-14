@@ -13,6 +13,8 @@ import { CHORDS, PENTATONIC_WINDOWS, ALL_PRELOAD_FREQS, createChordSelector } fr
 
 const stage = document.querySelector('.stage');
 const video = document.getElementById('cam');
+const bloomB = document.getElementById('bloomB');
+const bloomA = document.getElementById('bloomA');
 const fxCanvas = document.getElementById('fxCanvas');
 const hudCanvas = document.getElementById('hudCanvas');
 const startBtn = document.getElementById('startBtn');
@@ -30,8 +32,12 @@ const acceptAnswerBtn = document.getElementById('acceptAnswerBtn');
 const closeJamBtn = document.getElementById('closeJamBtn');
 const sdpText = document.getElementById('sdpText');
 const jamStatus = document.getElementById('jamStatus');
+const guideCard = document.getElementById('guideCard');
+const guideList = document.getElementById('guideList');
 const msg = document.getElementById('msg');
 
+const bloomBCtx = bloomB.getContext('2d');
+const bloomACtx = bloomA.getContext('2d');
 const fxCtx = fxCanvas.getContext('2d');
 const hudCtx = hudCanvas.getContext('2d');
 
@@ -117,6 +123,16 @@ let recorder = null;
 let loopStarted = false;
 let introStartMs = 0;
 let lastFrameMs = 0;
+let stageWidth = 1280;
+let stageHeight = 720;
+let stageDpr = 1;
+let bloomCleared = false;
+let frameTimesSum = 0;
+let frameTimesCount = 0;
+let slowBloomChecks = 0;
+let debugLogLastMs = 0;
+let debugFrameMsSum = 0;
+let debugFrameCount = 0;
 let lastVideoTime = -1;
 let detectedHands = [];
 let assignedPairs = [null, null];
@@ -125,6 +141,7 @@ let twoPlayerMode = false;
 let debugOverlay = false;
 let pluckCount = 0;
 let freePluckCount = 0;
+let lastNoteName = '--';
 let freePinching = false;
 let freePrevWrist = null;
 let freePrevWristMs = 0;
@@ -146,9 +163,11 @@ function syncTwoPlayerButton() {
   if (!isHands) {
     twoPlayerBtn.title = 'Two-player mode is only available in Hands mode (press M to switch)';
     twoPlayerBtn.textContent = '2P: Off';
+    twoPlayerBtn.setAttribute('aria-pressed', 'false');
   } else {
     twoPlayerBtn.title = 'Toggle 2-player duet mode (4 hands)';
     twoPlayerBtn.textContent = twoPlayerMode ? '2P: On' : '2P: Off';
+    twoPlayerBtn.setAttribute('aria-pressed', String(twoPlayerMode));
   }
 }
 
@@ -179,6 +198,20 @@ window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
   if (e.key === 'd' || e.key === 'D') {
     debugOverlay = !debugOverlay;
+  } else if (e.key === 'k' || e.key === 'K') {
+    CONFIG.skeleton = CONFIG.skeleton === 'demo' ? 'mono' : 'demo';
+  } else if (e.key === 'g' || e.key === 'G') {
+    CONFIG.glowMode = CONFIG.glowMode === 'lime' ? 'spectrum' : 'lime';
+  } else if (e.key === 'b' || e.key === 'B') {
+    CONFIG.bloom = !CONFIG.bloom;
+    slowBloomChecks = 0;
+    bloomA.hidden = !CONFIG.bloom;
+    bloomB.hidden = !CONFIG.bloom;
+    if (!CONFIG.bloom) {
+      bloomACtx.clearRect(0, 0, bloomA.width, bloomA.height);
+      bloomBCtx.clearRect(0, 0, bloomB.width, bloomB.height);
+      bloomCleared = true;
+    }
   } else if (e.key === 'm' || e.key === 'M') {
     switchMode();
   } else if (e.key === 'p' || e.key === 'P') {
@@ -216,9 +249,11 @@ drumBtn.addEventListener('click', async () => {
   if (drums.isRunning()) {
     drums.stop();
     drumBtn.textContent = 'Start drums';
+    drumBtn.setAttribute('aria-pressed', 'false');
   } else {
     drums.start();
     drumBtn.textContent = 'Stop drums';
+    drumBtn.setAttribute('aria-pressed', 'true');
   }
 });
 
@@ -233,7 +268,7 @@ recBtn.addEventListener('click', () => {
   if (recorder && recorder.state === 'recording') {
     recorder.stop();
     recBtn.textContent = 'Record';
-    recBtn.classList.remove('recording');
+    recBtn.setAttribute('aria-pressed', 'false');
     return;
   }
 
@@ -278,15 +313,17 @@ recBtn.addEventListener('click', () => {
 
   recorder.start();
   recBtn.textContent = 'Stop';
-  recBtn.classList.add('recording');
+  recBtn.setAttribute('aria-pressed', 'true');
 });
 
 jamBtn.addEventListener('click', () => {
   jamPanel.hidden = !jamPanel.hidden;
+  jamBtn.setAttribute('aria-pressed', String(!jamPanel.hidden));
 });
 
 closeJamBtn.addEventListener('click', () => {
   jamPanel.hidden = true;
+  jamBtn.setAttribute('aria-pressed', 'false');
 });
 
 offerBtn.addEventListener('click', async () => {
@@ -444,6 +481,8 @@ function updatePlayer(player, pair, detected, w, h, now, dtSeconds) {
       console.log('PLUCK', player.id, ev.string, Math.round(ev.speed));
       player.fx.spawn(ev.string, player.web, velocity);
       const freq = getActivePreset(player.chordIndex).freqs[ev.string];
+      const midiGuess = Math.round(69 + 12 * Math.log2(freq / 440));
+      lastNoteName = noteName(midiGuess);
       if (net) {
         net.sendPluck(freq, velocity);
       }
@@ -461,186 +500,152 @@ function updatePlayer(player, pair, detected, w, h, now, dtSeconds) {
   player.fx.update(dtSeconds);
 }
 
-function drawPlayerChordBox(player, boxX, boxY, boxW, boxH) {
-  const active = player.web.visible;
-  const chordName = active ? getActivePreset(player.chordIndex).name : '--';
+function drawCornerPair(label, value, x, y, align) {
+  hudCtx.textAlign = align;
+  if (align === 'right') {
+    hudCtx.fillStyle = '#f1f1ec';
+    const valW = hudCtx.measureText(value).width;
+    hudCtx.fillText(value, x, y);
+    hudCtx.fillStyle = '#8b8d84';
+    hudCtx.fillText(label ? `${label} ` : '', x - valW, y);
+  } else {
+    hudCtx.fillStyle = '#8b8d84';
+    const labelText = label ? `${label} ` : '';
+    const labelW = labelText ? hudCtx.measureText(labelText).width : 0;
+    if (labelText) hudCtx.fillText(labelText, x, y);
+    hudCtx.fillStyle = '#f1f1ec';
+    hudCtx.fillText(value, x + labelW, y);
+  }
+}
 
-  hudCtx.fillStyle = 'rgba(11, 13, 20, 0.72)';
-  hudCtx.fillRect(boxX, boxY, boxW, boxH);
-
-  hudCtx.textAlign = 'center';
-  hudCtx.font = '700 13px ui-monospace, SFMono-Regular, Menlo, monospace';
-  hudCtx.fillStyle = player.accentHex;
-  hudCtx.fillText(`PLAYER ${player.label}`, boxX + boxW / 2, boxY + 6);
-
-  const isLongLabel = chordName.length > 4;
-  hudCtx.font = isLongLabel
-    ? '700 22px system-ui, -apple-system, sans-serif'
-    : '700 32px system-ui, -apple-system, sans-serif';
-  hudCtx.fillStyle = active ? '#f3f5f8' : 'rgba(243, 245, 248, 0.4)';
-  hudCtx.fillText(chordName, boxX + boxW / 2, boxY + (isLongLabel ? 29 : 24));
-
-  const badgeY = boxY + boxH + 6;
-  const badgeW = 62;
-  const badgeH = 22;
-  const midX = boxX + boxW / 2;
-  hudCtx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-
-  hudCtx.fillStyle = player.pinching ? 'rgba(239, 68, 68, 0.9)' : 'rgba(11, 13, 20, 0.65)';
-  hudCtx.fillRect(midX - badgeW - 3, badgeY, badgeW, badgeH);
-  hudCtx.fillStyle = player.pinching ? '#ffffff' : 'rgba(243, 245, 248, 0.45)';
-  hudCtx.fillText('MUTE', midX - badgeW / 2 - 3, badgeY + 5);
-
-  const vibOn = player.vibratoCents >= 3;
-  hudCtx.fillStyle = vibOn ? 'rgba(6, 182, 212, 0.9)' : 'rgba(11, 13, 20, 0.65)';
-  hudCtx.fillRect(midX + 3, badgeY, badgeW, badgeH);
-  hudCtx.fillStyle = vibOn ? '#0b0d14' : 'rgba(243, 245, 248, 0.45)';
-  hudCtx.fillText('VIBRATO', midX + badgeW / 2 + 3, badgeY + 5);
+let renderedGuideKey = '';
+function syncGuideCard(isFree, showGuide) {
+  guideCard.hidden = !showGuide;
+  if (!showGuide) return;
+  const lines = isFree ? FREE_INTRO_LINES : HANDS_INTRO_LINES;
+  const key = isFree ? 'free' : 'hands';
+  if (renderedGuideKey === key) return;
+  renderedGuideKey = key;
+  guideList.replaceChildren(
+    ...lines.map((line) => {
+      const li = document.createElement('li');
+      li.textContent = line;
+      return li;
+    })
+  );
 }
 
 function drawHud(handCount, nowMs) {
-  const w = hudCanvas.width;
-  const h = hudCanvas.height;
+  const w = stageWidth;
+  const h = stageHeight;
+  hudCtx.setTransform(stageDpr, 0, 0, stageDpr, 0, 0);
   hudCtx.clearRect(0, 0, w, h);
   hudCtx.save();
 
-  // Small FPS & hand-count readout at top-left
   const isFree = CONFIG.mode === 'free';
-  const visiblePinches = isFree ? pinchStates.filter((p) => p.visible) : [];
-  const pinchSummary =
-    visiblePinches.length > 0
-      ? visiblePinches
-          .map((p) => `${p.id}:${p.pinching ? 'yes' : 'no'}(${Number.isFinite(p.ratio) ? p.ratio.toFixed(2) : '--'})`)
-          .join(' ')
-      : 'none';
-  const baseLines = isFree ? 5 : 4;
-  const debugLines = debugOverlay ? (isFree ? 2 : 1) : 0;
-  const hudLines = baseLines + debugLines + (netRttMs !== null ? 1 : 0);
-  const hudW = debugOverlay ? Math.max(220, 96 + pinchSummary.length * 7.5) : 164;
-  hudCtx.fillStyle = 'rgba(11, 13, 20, 0.72)';
-  hudCtx.fillRect(16, 16, hudW, 14 + hudLines * 18);
-
-  hudCtx.fillStyle = '#f3f5f8';
-  hudCtx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const compact = window.innerWidth <= 600;
+  const fontSize = compact ? 9 : 10.5;
+  hudCtx.font = `500 ${fontSize}px "JetBrains Mono", ui-monospace, Consolas, monospace`;
+  if ('letterSpacing' in hudCtx) {
+    hudCtx.letterSpacing = compact ? '1.4px' : '2px';
+  }
   hudCtx.textBaseline = 'top';
-  let lineY = 24;
-  hudCtx.fillText(`Mode:    ${isFree ? 'Free' : 'Hands'}`, 26, lineY);
-  lineY += 18;
-  hudCtx.fillText(`Hands:   ${handCount}`, 26, lineY);
-  lineY += 18;
-  hudCtx.fillText(`Detect:  ${detectFps} fps`, 26, lineY);
-  lineY += 18;
-  hudCtx.fillText(`Render:  ${renderFps} fps`, 26, lineY);
+
+  const pad = 18;
+  const lineH = fontSize + 7;
+
+  // Top-left corner: Strings n / 8 (free) or chord name(s) (hands)
   if (isFree) {
-    lineY += 18;
-    hudCtx.fillText(`Strings: ${freeStrings.strings.length} / ${CONFIG.maxStrings}`, 26, lineY);
-  }
-  if (debugOverlay) {
-    lineY += 18;
-    hudCtx.fillText(`Plucks: ${pluckCount}`, 26, lineY);
-    if (isFree) {
-      lineY += 18;
-      hudCtx.fillText(`Pinch:  ${pinchSummary}`, 26, lineY);
-    }
-  }
-  if (netRttMs !== null) {
-    lineY += 18;
-    hudCtx.fillText(`RTT ${netRttMs} ms`, 26, lineY);
-  }
-
-  const cx = w / 2;
-  if (isFree) {
-    // Free-mode top-center mode pill + global MUTE / VIBRATO indicators (no chord name).
-    hudCtx.fillStyle = 'rgba(11, 13, 20, 0.72)';
-    hudCtx.fillRect(cx - 104, 16, 208, 34);
-    hudCtx.fillStyle = '#f3f5f8';
-    hudCtx.font = '700 16px system-ui, -apple-system, sans-serif';
-    hudCtx.textAlign = 'center';
-    hudCtx.fillText('FREE STRINGS', cx, 24);
-
-    const badgeY = 56;
-    const badgeW = 68;
-    const badgeH = 22;
-    hudCtx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-    hudCtx.fillStyle = freePinching ? 'rgba(239, 68, 68, 0.9)' : 'rgba(11, 13, 20, 0.65)';
-    hudCtx.fillRect(cx - badgeW - 4, badgeY, badgeW, badgeH);
-    hudCtx.fillStyle = freePinching ? '#ffffff' : 'rgba(243, 245, 248, 0.45)';
-    hudCtx.fillText('MUTE', cx - badgeW / 2 - 4, badgeY + 5);
-
-    const vibOn = freeVibratoCents >= 3;
-    hudCtx.fillStyle = vibOn ? 'rgba(6, 182, 212, 0.9)' : 'rgba(11, 13, 20, 0.65)';
-    hudCtx.fillRect(cx + 4, badgeY, badgeW, badgeH);
-    hudCtx.fillStyle = vibOn ? '#0b0d14' : 'rgba(243, 245, 248, 0.45)';
-    hudCtx.fillText('VIBRATO', cx + badgeW / 2 + 4, badgeY + 5);
-
-    // Show 5-line guide for the first 15 s and keep it up after that until the first free PLUCK.
-    const showFreeGuide =
-      freePluckCount === 0 || (introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS);
-    if (showFreeGuide) {
-      hudCtx.font = '500 15px system-ui, -apple-system, sans-serif';
-      const maxLineW = Math.max(...FREE_INTRO_LINES.map((line) => hudCtx.measureText(line).width));
-      const cardW = maxLineW + 40;
-      const cardH = 136;
-      const cardY = h - cardH - 24;
-      hudCtx.fillStyle = 'rgba(11, 13, 20, 0.78)';
-      hudCtx.fillRect(cx - cardW / 2, cardY, cardW, cardH);
-      hudCtx.fillStyle = '#f3f5f8';
-      for (let i = 0; i < FREE_INTRO_LINES.length; i += 1) {
-        hudCtx.fillText(FREE_INTRO_LINES[i], cx, cardY + 14 + i * 23);
-      }
-    }
+    drawCornerPair('STRINGS', `${freeStrings.strings.length} / ${CONFIG.maxStrings}`, pad, pad, 'left');
   } else {
-    // Dual player chord boxes at top-center in 'hands' mode
-    const boxW = 170;
-    const boxH = 64;
-    const boxGap = 14;
-    if (twoPlayerMode) {
-      drawPlayerChordBox(players[0], cx - boxW - boxGap / 2, 16, boxW, boxH);
-      drawPlayerChordBox(players[1], cx + boxGap / 2, 16, boxW, boxH);
-    } else {
-      drawPlayerChordBox(players[0], cx - boxW / 2, 16, boxW, boxH);
-    }
+    const chordValue = twoPlayerMode
+      ? `A ${players[0].web.visible ? getActivePreset(players[0].chordIndex).name : '--'} · B ${players[1].web.visible ? getActivePreset(players[1].chordIndex).name : '--'}`
+      : players[0].web.visible
+        ? getActivePreset(players[0].chordIndex).name
+        : '--';
+    drawCornerPair('CHORD', chordValue.toUpperCase(), pad, pad, 'left');
+  }
 
-    const showIntro = pluckCount === 0 && introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS;
-    const anyVisible = players.some((p) => p.web.visible);
-    if (showIntro) {
-      hudCtx.font = '500 16px system-ui, -apple-system, sans-serif';
-      const maxLineW = Math.max(...HANDS_INTRO_LINES.map((line) => hudCtx.measureText(line).width));
-      const cardW = maxLineW + 40;
-      const cardH = 92;
-      const cardY = h - cardH - 28;
-      hudCtx.fillStyle = 'rgba(11, 13, 20, 0.78)';
-      hudCtx.fillRect(cx - cardW / 2, cardY, cardW, cardH);
-      hudCtx.fillStyle = '#f3f5f8';
-      hudCtx.textAlign = 'center';
-      for (let i = 0; i < HANDS_INTRO_LINES.length; i += 1) {
-        hudCtx.fillText(HANDS_INTRO_LINES[i], cx, cardY + 14 + i * 24);
-      }
-    } else if (!anyVisible) {
-      const label = 'Show both hands';
-      hudCtx.font = '600 18px system-ui, -apple-system, sans-serif';
-      const textW = hudCtx.measureText(label).width;
-      hudCtx.fillStyle = 'rgba(11, 13, 20, 0.72)';
-      hudCtx.fillRect(cx - textW / 2 - 16, 114, textW + 32, 34);
-      hudCtx.fillStyle = '#f3f5f8';
-      hudCtx.textAlign = 'center';
-      hudCtx.fillText(label, cx, 122);
+  let tlNextY = pad + lineH;
+  const anyMute = isFree ? freePinching : players.some((p) => p.pinching);
+  const anyVib = isFree ? freeVibratoCents >= 3 : players.some((p) => p.vibratoCents >= 3);
+  if (anyMute || anyVib) {
+    const stateText = [anyMute ? 'MUTE' : '', anyVib ? 'VIBRATO' : ''].filter(Boolean).join(' · ');
+    hudCtx.textAlign = 'left';
+    hudCtx.fillStyle = '#d6f04a';
+    hudCtx.fillText(stateText, pad, tlNextY);
+    tlNextY += lineH;
+  }
+
+  const visiblePinches = isFree ? pinchStates.filter((p) => p.visible) : [];
+  if (debugOverlay) {
+    const pinchSummary =
+      visiblePinches.length > 0
+        ? visiblePinches
+            .map((p) => `${p.id}:${p.pinching ? 'YES' : 'NO'}(${Number.isFinite(p.ratio) ? p.ratio.toFixed(2) : '--'})`)
+            .join(' ')
+        : 'NONE';
+    drawCornerPair('HANDS', `${handCount} · PLUCKS ${pluckCount}`, pad, tlNextY, 'left');
+    tlNextY += lineH;
+    if (isFree) {
+      drawCornerPair('PINCH', pinchSummary, pad, tlNextY, 'left');
     }
   }
 
-  // Pinch rings on hudCanvas in 'free' mode: white on open index fingertip, orange on pinch midpoint.
-  for (const hand of visiblePinches) {
-    hudCtx.beginPath();
-    if (hand.pinching) {
-      hudCtx.arc(hand.point.x, hand.point.y, 11, 0, Math.PI * 2);
-      hudCtx.strokeStyle = '#ff9f1c';
-      hudCtx.lineWidth = 3;
-    } else {
-      hudCtx.arc(hand.indexTip.x, hand.indexTip.y, 9, 0, Math.PI * 2);
-      hudCtx.strokeStyle = '#ffffff';
-      hudCtx.lineWidth = 2;
+  // Top-right corner: mode name + RTT (hidden at <= 600 px)
+  if (!compact) {
+    const modeLabel = isFree
+      ? 'FREE'
+      : `HANDS · ${CONFIG.tuningMode.toUpperCase()}${twoPlayerMode ? ' · 2P' : ''}`;
+    drawCornerPair('MODE', modeLabel, w - pad, pad, 'right');
+    if (netRttMs !== null) {
+      drawCornerPair('RTT', `${netRttMs} MS`, w - pad, pad + lineH, 'right');
     }
-    hudCtx.stroke();
+  }
+
+  // Bottom-left corner: last note name (hidden at <= 600 px)
+  hudCtx.textBaseline = 'bottom';
+  if (!compact) {
+    drawCornerPair('LAST NOTE', lastNoteName.toUpperCase(), pad, h - pad, 'left');
+  }
+
+  // Bottom-right corner: FPS (plus LOW when bloom is disabled)
+  const fpsText = `${detectFps} / ${renderFps}${CONFIG.bloom ? '' : ' · LOW'}`;
+  drawCornerPair('FPS', fpsText, w - pad, h - pad, 'right');
+
+  // Show frosted HTML guide card or 'SHOW BOTH HANDS' prompt in hands mode
+  const showGuide = isFree
+    ? freePluckCount === 0 || (introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS)
+    : pluckCount === 0 && introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS;
+  syncGuideCard(isFree, showGuide);
+
+  if (!isFree && !showGuide && !players.some((p) => p.web.visible)) {
+    hudCtx.textAlign = 'center';
+    hudCtx.textBaseline = 'top';
+    hudCtx.fillStyle = '#8b8d84';
+    hudCtx.fillText('SHOW BOTH HANDS', w / 2, pad);
+  }
+
+  // Pinch rings on hudCanvas in 'free' mode: white on open index tip, lime ring + center dot on pinch point.
+  for (const hand of visiblePinches) {
+    if (hand.pinching) {
+      hudCtx.beginPath();
+      hudCtx.arc(hand.point.x, hand.point.y, 11, 0, Math.PI * 2);
+      hudCtx.strokeStyle = '#d6f04a';
+      hudCtx.lineWidth = 2;
+      hudCtx.stroke();
+
+      hudCtx.beginPath();
+      hudCtx.arc(hand.point.x, hand.point.y, 3, 0, Math.PI * 2);
+      hudCtx.fillStyle = '#d6f04a';
+      hudCtx.fill();
+    } else {
+      hudCtx.beginPath();
+      hudCtx.arc(hand.indexTip.x, hand.indexTip.y, 7, 0, Math.PI * 2);
+      hudCtx.strokeStyle = '#f1f1ec';
+      hudCtx.lineWidth = 1.5;
+      hudCtx.stroke();
+    }
   }
 
   // Live note-name tag near the midpoint of any draft or grabbed free string while resizing.
@@ -651,7 +656,7 @@ function drawHud(handCount, nowMs) {
       if (freeStrings.isGrabbed(str.id)) sizingStrings.push(str);
     }
     if (sizingStrings.length > 0) {
-      hudCtx.font = '700 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+      hudCtx.font = '500 12px "JetBrains Mono", ui-monospace, Consolas, monospace';
       hudCtx.textAlign = 'center';
       hudCtx.textBaseline = 'middle';
       for (const str of sizingStrings) {
@@ -660,9 +665,9 @@ function drawHud(handCount, nowMs) {
         const label = noteName(midi);
         const mx = (str.a.x + str.b.x) * 0.5;
         const my = (str.a.y + str.b.y) * 0.5 - 20;
-        hudCtx.fillStyle = 'rgba(11, 13, 20, 0.8)';
-        hudCtx.fillRect(mx - 22, my - 13, 44, 26);
-        hudCtx.fillStyle = '#ff9f1c';
+        hudCtx.fillStyle = 'rgba(8, 8, 8, 0.78)';
+        hudCtx.fillRect(mx - 24, my - 13, 48, 26);
+        hudCtx.fillStyle = '#d6f04a';
         hudCtx.fillText(label, mx, my);
       }
     }
@@ -675,10 +680,10 @@ function drawHud(handCount, nowMs) {
         const tip = player.web.strumTips[j];
         hudCtx.beginPath();
         hudCtx.arc(tip.x, tip.y, 8, 0, Math.PI * 2);
-        hudCtx.fillStyle = player.strum.isInDeadband(j) ? '#ff9f1c' : '#ffffff';
+        hudCtx.fillStyle = player.strum.isInDeadband(j) ? '#d6f04a' : '#f1f1ec';
         hudCtx.fill();
         hudCtx.lineWidth = 1.5;
-        hudCtx.strokeStyle = '#0b0d14';
+        hudCtx.strokeStyle = '#050505';
         hudCtx.stroke();
       }
     }
@@ -688,14 +693,60 @@ function drawHud(handCount, nowMs) {
 
 function drawFrame() {
   const now = performance.now();
-  const dtSeconds = lastFrameMs ? Math.min((now - lastFrameMs) / 1000, 0.1) : 0;
+  const rawDtMs = lastFrameMs ? now - lastFrameMs : 0;
+  const dtSeconds = lastFrameMs ? Math.min(rawDtMs / 1000, 0.1) : 0;
+  if (lastFrameMs && rawDtMs < 500) {
+    frameTimesSum += rawDtMs;
+    frameTimesCount += 1;
+    if (debugOverlay) {
+      debugFrameMsSum += rawDtMs;
+      debugFrameCount += 1;
+    }
+    if (frameTimesCount >= 60) {
+      const avgMs = frameTimesSum / frameTimesCount;
+      frameTimesSum = 0;
+      frameTimesCount = 0;
+      if (avgMs > 24) {
+        slowBloomChecks += 1;
+        if (slowBloomChecks >= 2 && CONFIG.bloom) {
+          CONFIG.bloom = false;
+          bloomA.hidden = true;
+          bloomB.hidden = true;
+          bloomACtx.clearRect(0, 0, bloomA.width, bloomA.height);
+          bloomBCtx.clearRect(0, 0, bloomB.width, bloomB.height);
+          bloomCleared = true;
+          console.log(`Avg frame time ${avgMs.toFixed(1)} ms > 24 ms; disabled bloom.`);
+        }
+      } else {
+        slowBloomChecks = 0;
+      }
+    }
+  }
+  if (debugOverlay) {
+    if (!debugLogLastMs) debugLogLastMs = now;
+    if (now - debugLogLastMs >= 5000 && debugFrameCount > 0) {
+      const liveSparks =
+        CONFIG.mode === 'free'
+          ? freeFx.liveSparks + remoteFx.liveSparks
+          : players.reduce((sum, p) => sum + p.fx.liveSparks, remoteFx.liveSparks);
+      const avgMs = debugFrameMsSum / debugFrameCount;
+      console.log('DEBUG', { liveSparks, avgFrameMs: Number(avgMs.toFixed(2)) });
+      debugFrameMsSum = 0;
+      debugFrameCount = 0;
+      debugLogLastMs = now;
+    }
+  } else {
+    debugLogLastMs = 0;
+    debugFrameMsSum = 0;
+    debugFrameCount = 0;
+  }
   lastFrameMs = now;
 
   if (!fpsWindowStart) fpsWindowStart = now;
   renderFrames += 1;
 
-  const w = fxCanvas.width;
-  const h = fxCanvas.height;
+  const w = stageWidth;
+  const h = stageHeight;
 
   // Run MediaPipe and EMA smoothing only when the camera delivers a fresh frame so display refresh rate doesn't alter smoothing weight.
   let detected = false;
@@ -724,11 +775,21 @@ function drawFrame() {
   } else {
     if (detected || (detectedHands.length === 0 && pinchStates.length > 0)) {
       pinchStates = pinch.update(detectedHands, now, w);
-      const { committed } = freeStrings.update(pinchStates, w, now);
-      if (audio) {
-        for (const str of committed) {
+      const { committed, snappedPoints } = freeStrings.update(pinchStates, w, now);
+      for (const str of committed) {
+        lastNoteName = noteName(str.midi);
+        const dx = str.b.x - str.a.x;
+        const dy = str.b.y - str.a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        freeFx.emitSparks((str.a.x + str.b.x) * 0.5, (str.a.y + str.b.y) * 0.5, -dy / len, dx / len, 500, 72);
+        freeFx.addFlash((str.a.x + str.b.x) * 0.5, (str.a.y + str.b.y) * 0.5, now, 0.6);
+        if (audio) {
           audio.pluckFreq(str.freq, 0.4, str.id);
         }
+      }
+      for (const pt of snappedPoints) {
+        freeFx.emitSparks(pt.x, pt.y, 0, -1, 500, 72);
+        freeFx.addFlash(pt.x, pt.y, now, 0.6);
       }
 
       // Free-mode mute (left hand pinch) and vibrato (right hand wrist speed) act on all voices.
@@ -772,7 +833,8 @@ function drawFrame() {
         console.log('PLUCK', ev.stringId, Math.round(ev.speed));
         const str = freeById.get(ev.stringId);
         if (str) {
-          freeFx.spawnVibration(str, ev.point, velocity, now);
+          lastNoteName = noteName(str.midi);
+          freeFx.spawnVibration(str, ev.point, ev.speed, now);
           if (net) {
             net.sendPluck(str.freq, velocity);
           }
@@ -802,9 +864,10 @@ function drawFrame() {
     }
   }
 
+  fxCtx.setTransform(stageDpr, 0, 0, stageDpr, 0, 0);
   fxCtx.clearRect(0, 0, w, h);
 
-  // Render order: skeletons -> strings -> vibrations/trails -> sparkles.
+  // Render order: skeletons -> strings -> vibrations -> flashes -> sparks.
   for (const points of detectedHands) {
     drawSkeleton(fxCtx, points);
   }
@@ -813,30 +876,93 @@ function drawFrame() {
       drawStrings(fxCtx, player.web, player.stringColor);
     }
     for (const player of players) {
-      player.fx.draw(fxCtx, player.web);
+      player.fx.draw(fxCtx, player.web, now);
     }
   } else {
-    drawFreeStrings(fxCtx, freeStrings, freeFx.vibratingIds);
+    drawFreeStrings(fxCtx, freeStrings, freeFx.activeVibrations);
     freeFx.drawVibrations(fxCtx, freeStrings.strings, now);
-    freeFx.drawSparkles(fxCtx);
+    freeFx.drawFlashes(fxCtx, now);
+    freeFx.drawSparks(fxCtx);
   }
-  remoteFx.draw(fxCtx, players[0].web);
+  remoteFx.draw(fxCtx, players[0].web, now);
+
+  const hasActiveBloomSource =
+    remoteFx.hasActive ||
+    (CONFIG.mode === 'hands'
+      ? players.some((p) => p.fx.hasActive)
+      : freeFx.hasActive);
+
+  bloomA.hidden = !CONFIG.bloom;
+  bloomB.hidden = !CONFIG.bloom;
+  if (CONFIG.bloom) {
+    if (hasActiveBloomSource) {
+      bloomACtx.clearRect(0, 0, bloomA.width, bloomA.height);
+      bloomACtx.drawImage(fxCanvas, 0, 0, bloomA.width, bloomA.height);
+      bloomBCtx.clearRect(0, 0, bloomB.width, bloomB.height);
+      bloomBCtx.drawImage(fxCanvas, 0, 0, bloomB.width, bloomB.height);
+      bloomCleared = false;
+    } else if (!bloomCleared) {
+      bloomACtx.clearRect(0, 0, bloomA.width, bloomA.height);
+      bloomBCtx.clearRect(0, 0, bloomB.width, bloomB.height);
+      bloomCleared = true;
+    }
+  }
 
   drawHud(detectedHands.length, now);
 
   // Video is only mirrored by CSS on screen, so flip it explicitly when compositing for recording.
-  if (video.readyState >= 2 && w > 0 && h > 0) {
+  if (video.readyState >= 2 && recCanvas.width > 0 && recCanvas.height > 0) {
+    const rw = recCanvas.width;
+    const rh = recCanvas.height;
     recCtx.save();
-    recCtx.translate(w, 0);
+    recCtx.translate(rw, 0);
     recCtx.scale(-1, 1);
-    recCtx.drawImage(video, 0, 0, w, h);
+    recCtx.drawImage(video, 0, 0, rw, rh);
     recCtx.restore();
-    recCtx.drawImage(fxCanvas, 0, 0);
-    recCtx.drawImage(hudCanvas, 0, 0);
+
+    if (CONFIG.bloom && !bloomCleared && 'filter' in recCtx) {
+      const blurScale = stageWidth > 0 ? rw / stageWidth : 1;
+      recCtx.save();
+      recCtx.globalCompositeOperation = 'screen';
+      recCtx.globalAlpha = 0.95;
+      recCtx.filter = `blur(${(26 * blurScale).toFixed(1)}px)`;
+      recCtx.drawImage(bloomB, 0, 0, rw, rh);
+      recCtx.filter = `blur(${(9 * blurScale).toFixed(1)}px)`;
+      recCtx.drawImage(bloomA, 0, 0, rw, rh);
+      recCtx.restore();
+    }
+
+    recCtx.drawImage(fxCanvas, 0, 0, rw, rh);
+    recCtx.drawImage(hudCanvas, 0, 0, rw, rh);
   }
 
   requestAnimationFrame(drawFrame);
 }
+
+function resizeStageCanvases() {
+  const rect = stage.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  stageDpr = Math.min(window.devicePixelRatio || 1, 2);
+  stageWidth = Math.max(1, Math.round(rect.width));
+  stageHeight = Math.max(1, Math.round(rect.height));
+
+  const fullW = Math.max(1, Math.round(stageWidth * stageDpr));
+  const fullH = Math.max(1, Math.round(stageHeight * stageDpr));
+  fxCanvas.width = fullW;
+  fxCanvas.height = fullH;
+  hudCanvas.width = fullW;
+  hudCanvas.height = fullH;
+
+  bloomA.width = Math.max(1, Math.round(fullW / 4));
+  bloomA.height = Math.max(1, Math.round(fullH / 4));
+  bloomB.width = Math.max(1, Math.round(fullW / 8));
+  bloomB.height = Math.max(1, Math.round(fullH / 8));
+  bloomCleared = false;
+}
+
+const stageObserver = new ResizeObserver(resizeStageCanvases);
+stageObserver.observe(stage);
+resizeStageCanvases();
 
 // Attach before assigning srcObject so fast streams cannot fire loadedmetadata before we listen
 video.addEventListener('loadedmetadata', () => {
@@ -844,15 +970,9 @@ video.addEventListener('loadedmetadata', () => {
   if (!videoWidth || !videoHeight) return;
 
   stage.style.aspectRatio = `${videoWidth} / ${videoHeight}`;
-
-  // Canvas width/height attributes set the internal drawing buffer resolution (sharpness & coordinate space),
-  // whereas CSS width/height (100%) only stretch that buffer visually to fit the .stage box.
-  fxCanvas.width = videoWidth;
-  fxCanvas.height = videoHeight;
-  hudCanvas.width = videoWidth;
-  hudCanvas.height = videoHeight;
   recCanvas.width = videoWidth;
   recCanvas.height = videoHeight;
+  resizeStageCanvases();
 
   if (!loopStarted) {
     loopStarted = true;

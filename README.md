@@ -15,6 +15,7 @@ Then open `http://localhost:8000` and click **Start camera**.
 ## Keyboard Controls
 
 - **M** — Switch mode (`Free` air-drawn strings vs. `Hands` 5-string chord mode)
+- **K** — Toggle skeleton style (`demo` green/red vs. `mono` 1 px white/lime)
 - **D** — Toggle debug overlay (fingertip dead-band circles, pluck count, pinch ratio)
 - **Z** or **Backspace** — Undo last free string (`Free` mode)
 - **C** — Clear all free strings (`Free` mode)
