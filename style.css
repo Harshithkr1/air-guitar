@@ -162,6 +162,7 @@ button:disabled {
   position: absolute;
   top: 50%;
   left: 50%;
+  z-index: 5;
   transform: translate(-50%, -50%);
   padding: 1.05rem 2.1rem;
   border-color: var(--lime);
@@ -171,14 +172,18 @@ button:disabled {
 
 #msg {
   position: absolute;
+  top: 1rem;
   left: 50%;
-  bottom: 1rem;
   transform: translateX(-50%);
+  z-index: 10;
   max-width: calc(100% - 2rem);
   text-align: center;
   color: var(--ink);
-  background: rgba(8, 8, 8, 0.78);
-  padding: 0.35rem 0.75rem;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: rgba(8, 8, 8, 0.7);
+  border: 1px solid var(--hair2);
+  padding: 0.6rem 1rem;
 }
 
 #msg:empty {

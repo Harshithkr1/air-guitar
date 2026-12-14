@@ -1379,113 +1379,172 @@ video.addEventListener('loadedmetadata', () => {
   }
 });
 
-startBtn.addEventListener('click', async () => {
-  msg.textContent = '';
-  startBtn.hidden = true;
+const START_BTN_LABEL = startBtn.textContent;
+let starting = false;
+let audioCtxInitError = null;
 
-  let createdStream = null;
+function attachAudioResumeFallback() {
+  if (!audioCtx || audioCtx.state !== 'suspended') return;
+  const resumeOnGesture = () => {
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    document.removeEventListener('pointerdown', resumeOnGesture);
+    document.removeEventListener('keydown', resumeOnGesture);
+  };
+  document.addEventListener('pointerdown', resumeOnGesture, { once: true });
+  document.addEventListener('keydown', resumeOnGesture, { once: true });
+}
+
+startBtn.addEventListener('click', async () => {
+  if (starting) return;
+  starting = true;
+
+  // Synchronously create AudioContext at the top of the click handler before any await.
+  if (!audioCtx) {
+    try {
+      audioCtx = new AudioContext({ latencyHint: 'interactive' });
+      audioCtxInitError = null;
+    } catch (err) {
+      audioCtxInitError = err;
+    }
+  }
+
+  msg.textContent = '';
+  startBtn.disabled = true;
+  startBtn.textContent = 'Starting...';
+
   try {
+    // Step 1: Camera
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-      throw Object.assign(
+      const secErr = Object.assign(
         new Error('Open over http://localhost:8000 or HTTPS (not file://).'),
         { name: 'SecurityError' }
       );
-    }
-
-    // Create and resume AudioContext directly inside the Start click gesture before async camera/model awaits.
-    if (!audio) {
-      audioCtx = new AudioContext({ latencyHint: 'interactive' });
-      await audioCtx.resume();
-      audio = createAudio(audioCtx);
-      audio.setInstrument(selectedInstrumentId);
-      audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
-      if (CONFIG.split) {
-        audio.preloadSplitVoices(getPreloadFreqsForMode());
-      }
-      for (const player of players) {
-        player.voice = audio.createPlayer(player.id);
-        player.voice.setTuning(getActivePreset(player.chordIndex).freqs);
-      }
-      recordDest = audioCtx.createMediaStreamDestination();
-      audio.compressor.connect(recordDest);
-      drums = createDrums(audioCtx, audio.compressor);
-      drums.setBpm(Number(bpmRange.value));
-      net = createNetJam({
-        allowedFreqs: [...new Set([...ALL_PRELOAD_FREQS, ...ALL_FREE_FREQS])],
-        onRemotePluck(freq, velocity) {
-          audio.playFrequency(freq, velocity);
-          const idx = remoteHitCount % 5;
-          remoteHitCount += 1;
-          if (players[0].web.visible) {
-            remoteFx.spawn(idx, players[0].web, velocity, 280);
-          } else {
-            const w = fxCanvas.width || 1280;
-            const h = fxCanvas.height || 720;
-            const y = h * (0.35 + idx * 0.08);
-            remoteFx.spawnPoints({ x: w * 0.25, y }, { x: w * 0.75, y }, velocity, 280);
-          }
-        },
-        onStatus(text) {
-          jamStatus.textContent = text;
-        },
-        onRtt(rtt) {
-          netRttMs = rtt;
-        },
-      });
-      drumBar.hidden = false;
-      syncTwoPlayerButton();
+      console.error('[start] camera failed', secErr);
+      msg.textContent = ERROR_MESSAGES[secErr.name] || `${secErr.name}: ${secErr.message}`;
+      startBtn.disabled = false;
+      startBtn.textContent = START_BTN_LABEL;
+      return;
     }
 
     if (!video.srcObject) {
-      console.log('[Camera 4] Requesting getUserMedia...');
-      createdStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: CONFIG.cameraWidth },
-          height: { ideal: CONFIG.cameraHeight },
-          facingMode: 'user',
-        },
-        audio: false,
-      });
-      const track = createdStream.getVideoTracks()[0];
-      console.log('[Camera 4] Camera stream acquired:', {
-        label: track?.label,
-        readyState: track?.readyState,
-        muted: track?.muted,
-      });
-      video.srcObject = createdStream;
-      await video.play();
-      console.log('[Camera 3] video.play() resolved:', {
-        paused: video.paused,
-        readyState: video.readyState,
-        videoWidth: video.videoWidth,
-        videoHeight: video.videoHeight,
-      });
+      let createdStream = null;
+      try {
+        createdStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: CONFIG.cameraWidth },
+            height: { ideal: CONFIG.cameraHeight },
+            facingMode: 'user',
+          },
+          audio: false,
+        });
+        video.srcObject = createdStream;
+        await video.play();
+        console.log('[start] camera ok');
+      } catch (err) {
+        if (createdStream && video.paused) {
+          for (const t of createdStream.getTracks()) t.stop();
+          video.srcObject = null;
+        }
+        console.error('[start] camera failed', err);
+        msg.textContent = ERROR_MESSAGES[err.name] || `${err.name}: ${err.message}`;
+        startBtn.disabled = false;
+        startBtn.textContent = START_BTN_LABEL;
+        return;
+      }
+    } else {
+      console.log('[start] camera ok');
     }
 
+    startBtn.hidden = true;
+
+    // Step 2: Sound (keep going if sound fails so camera and hand tracking still start)
+    if (!audio) {
+      try {
+        if (audioCtxInitError) throw audioCtxInitError;
+        await audioCtx.resume();
+        audio = createAudio(audioCtx);
+        audio.setInstrument(selectedInstrumentId);
+        audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
+        if (CONFIG.split) {
+          audio.preloadSplitVoices(getPreloadFreqsForMode());
+        }
+        for (const player of players) {
+          player.voice = audio.createPlayer(player.id);
+          player.voice.setTuning(getActivePreset(player.chordIndex).freqs);
+        }
+        recordDest = audioCtx.createMediaStreamDestination();
+        audio.compressor.connect(recordDest);
+        drums = createDrums(audioCtx, audio.compressor);
+        drums.setBpm(Number(bpmRange.value));
+        net = createNetJam({
+          allowedFreqs: [...new Set([...ALL_PRELOAD_FREQS, ...ALL_FREE_FREQS])],
+          onRemotePluck(freq, velocity) {
+            audio.playFrequency(freq, velocity);
+            const idx = remoteHitCount % 5;
+            remoteHitCount += 1;
+            if (players[0].web.visible) {
+              remoteFx.spawn(idx, players[0].web, velocity, 280);
+            } else {
+              const w = fxCanvas.width || 1280;
+              const h = fxCanvas.height || 720;
+              const y = h * (0.35 + idx * 0.08);
+              remoteFx.spawnPoints({ x: w * 0.25, y }, { x: w * 0.75, y }, velocity, 280);
+            }
+          },
+          onStatus(text) {
+            jamStatus.textContent = text;
+          },
+          onRtt(rtt) {
+            netRttMs = rtt;
+          },
+        });
+        drumBar.hidden = false;
+        syncTwoPlayerButton();
+        console.log('[start] sound ok');
+      } catch (err) {
+        console.error('[start] sound failed', err);
+        msg.textContent = `Sound could not start: ${err.name}: ${err.message}`;
+      }
+    } else {
+      console.log('[start] sound ok');
+    }
+
+    attachAudioResumeFallback();
+
+    // Step 3: Hands (keep camera picture visible if hand model fails)
     if (!landmarker) {
-      landmarker = await createHandTracker();
-      // Reset FPS counters after model loading so initial startup time doesn't trigger downscaleDetection.
-      fpsWindowStart = performance.now();
-      renderFrames = 0;
-      detectFrames = 0;
+      try {
+        const prevMsg = msg.textContent;
+        msg.textContent = 'Loading hand model...';
+        landmarker = await createHandTracker();
+        // Reset FPS counters after model loading so initial startup time doesn't trigger downscaleDetection.
+        fpsWindowStart = performance.now();
+        renderFrames = 0;
+        detectFrames = 0;
+        if (msg.textContent === 'Loading hand model...') {
+          msg.textContent = prevMsg;
+        }
+        console.log('[start] hands ok');
+      } catch (err) {
+        console.error('[start] hands failed', err);
+        msg.textContent = `Hand model failed to load: ${err.message}. Check your internet connection or try a phone hotspot`;
+      }
+    } else {
+      console.log('[start] hands ok');
     }
 
     if (!introStartMs) {
       introStartMs = performance.now();
     }
   } catch (err) {
-    // Release a half-opened stream if video.play() failed so retrying Start can request the camera again.
-    if (createdStream && video.paused) {
-      for (const t of createdStream.getTracks()) t.stop();
-      video.srcObject = null;
-    }
-    const friendly = ERROR_MESSAGES[err.name] || `${err.name}: ${err.message}`;
-    console.error('[Camera 2] Camera/start failure:', {
-      name: err.name,
-      message: err.message,
-      friendly,
-    });
-    msg.textContent = friendly;
+    console.error('[start] unexpected failure', err);
+    msg.textContent = `Something went wrong: ${err.message}`;
     startBtn.hidden = false;
+    startBtn.disabled = false;
+    startBtn.textContent = START_BTN_LABEL;
+  } finally {
+    starting = false;
   }
 });
