@@ -218,6 +218,12 @@ syncInstrumentButtons();
 
 let lastSplitKey = '';
 function syncSplitUi(force = false) {
+  // Guard against calls before module-level freeStrings initialization finishes.
+  try {
+    if (!freeStrings) return;
+  } catch {
+    return;
+  }
   splitBtn.setAttribute('aria-pressed', String(CONFIG.split));
   splitPanel.hidden = !CONFIG.split;
   if (!CONFIG.split) {
@@ -291,7 +297,6 @@ function toggleSplitVoices() {
 }
 
 splitBtn.addEventListener('click', toggleSplitVoices);
-syncSplitUi(true);
 
 window.__instrumentTest = () => {
   let sr = audioCtx?.sampleRate;
@@ -1548,3 +1553,5 @@ startBtn.addEventListener('click', async () => {
     starting = false;
   }
 });
+
+syncSplitUi(true);
