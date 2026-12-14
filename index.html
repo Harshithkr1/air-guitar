@@ -50,6 +50,12 @@
       <button id="twoPlayerBtn" type="button" aria-pressed="false" disabled title="Two-player mode is only available in Hands mode (press M to switch)">2P: Off</button>
       <button id="jamBtn" type="button" aria-pressed="false">Jam</button>
     </div>
+
+    <div id="instBar" role="group" aria-label="Instrument"></div>
+    <div id="splitControls">
+      <button id="splitBtn" type="button" aria-pressed="false">Split voices</button>
+    </div>
+    <section id="splitPanel" aria-label="Per-string voices" hidden></section>
   </div>
   <!-- type="module" enables ES module imports and defers execution until HTML is parsed -->
   <script type="module" src="main.js"></script>

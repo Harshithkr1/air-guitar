@@ -59,6 +59,18 @@ export const CONFIG = {
   // Wave glow palette ('lime' | 'spectrum', toggled with G) and dual-pass bloom toggle (key B).
   glowMode: 'lime',
   bloom: true,
+  // Per-string instrument split mode (toggled with V) and default voice per slot (0..7).
+  split: false,
+  stringVoices: [
+    'acoustic',
+    'classical',
+    'electric',
+    'crunch',
+    'harp',
+    'acoustic',
+    'classical',
+    'electric',
+  ],
   // Fixed-size spark ring buffer and physics constants (V3).
   sparks: {
     poolSize: 800,

@@ -66,8 +66,13 @@ export function createFreeStrings(config) {
     if (strings.length >= config.maxStrings) {
       strings.shift();
     }
+    const usedSlots = new Set(strings.map((s) => s.slot));
+    let slot = 0;
+    while (usedSlots.has(slot) && slot < config.maxStrings) {
+      slot += 1;
+    }
     const { midi, freq } = pitchForLength(lengthPx, W);
-    const created = { id: nextId, a: resA.pt, b: resB.pt, born: nowMs, midi, freq };
+    const created = { id: nextId, slot, a: resA.pt, b: resB.pt, born: nowMs, midi, freq };
     strings.push(created);
     nextId += 1;
     return created;

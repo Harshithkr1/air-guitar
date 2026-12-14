@@ -15,7 +15,11 @@ Then open `http://localhost:8000` and click **Start camera**.
 ## Keyboard Controls
 
 - **M** — Switch mode (`Free` air-drawn strings vs. `Hands` 5-string chord mode)
+- **I** / **Shift+I** — Next / previous instrument (`ACO`, `NYL`, `ELE`, `CRN`, `HRP`)
+- **V** — Toggle per-string split voices (`String 1`–`8`)
 - **K** — Toggle skeleton style (`demo` green/red vs. `mono` 1 px white/lime)
+- **G** — Toggle wave glow palette (`lime` vs. `spectrum`)
+- **B** — Toggle dual-pass bloom on/off
 - **D** — Toggle debug overlay (fingertip dead-band circles, pluck count, pinch ratio)
 - **Z** or **Backspace** — Undo last free string (`Free` mode)
 - **C** — Clear all free strings (`Free` mode)

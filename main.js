@@ -3,6 +3,7 @@ import { createHandTracker, assignPlayers, drawSkeleton } from './hands.js';
 import { createStringWeb, drawStrings } from './strings.js';
 import { createStrumDetector } from './strum.js';
 import { createAudio } from './audio.js';
+import { INSTRUMENTS, renderNote } from './instruments.js';
 import { createDrums } from './drums.js';
 import { createFx } from './fx.js';
 import { createNetJam } from './net.js';
@@ -25,6 +26,9 @@ const bpmVal = document.getElementById('bpmVal');
 const recBtn = document.getElementById('recBtn');
 const twoPlayerBtn = document.getElementById('twoPlayerBtn');
 const jamBtn = document.getElementById('jamBtn');
+const instBar = document.getElementById('instBar');
+const splitBtn = document.getElementById('splitBtn');
+const splitPanel = document.getElementById('splitPanel');
 const jamPanel = document.getElementById('jamPanel');
 const offerBtn = document.getElementById('offerBtn');
 const acceptOfferBtn = document.getElementById('acceptOfferBtn');
@@ -76,6 +80,247 @@ const FREE_INTRO_LINES = [
   'Z undo, C clear, M switch mode',
 ];
 const INTRO_DURATION_MS = 15000;
+const INSTRUMENT_STORAGE_KEY = 'airguitar.instrument';
+const VOICES_STORAGE_KEY = 'airguitar.voices';
+const SHORT_BY_ID = new Map(INSTRUMENTS.map((inst) => [inst.id, inst.short]));
+
+function loadSavedVoices() {
+  try {
+    const raw = window.localStorage.getItem(VOICES_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.split === 'boolean') {
+      CONFIG.split = parsed.split;
+    }
+    if (Array.isArray(parsed?.stringVoices)) {
+      for (let i = 0; i < CONFIG.stringVoices.length; i += 1) {
+        const candidate = parsed.stringVoices[i];
+        if (SHORT_BY_ID.has(candidate)) {
+          CONFIG.stringVoices[i] = candidate;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage/parse errors.
+  }
+}
+
+function saveVoiceSettings() {
+  try {
+    window.localStorage.setItem(
+      VOICES_STORAGE_KEY,
+      JSON.stringify({ split: CONFIG.split, stringVoices: CONFIG.stringVoices })
+    );
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+loadSavedVoices();
+
+function loadSavedInstrument() {
+  try {
+    const saved = window.localStorage.getItem(INSTRUMENT_STORAGE_KEY);
+    if (saved && INSTRUMENTS.some((inst) => inst.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access failures in private/restricted contexts.
+  }
+  return 'acoustic';
+}
+
+let selectedInstrumentId = loadSavedInstrument();
+const instButtons = new Map();
+
+function syncInstrumentButtons() {
+  for (const [id, btn] of instButtons) {
+    btn.setAttribute('aria-pressed', String(id === selectedInstrumentId));
+  }
+}
+
+function getPreloadFreqsForMode() {
+  return CONFIG.mode === 'hands' ? ALL_CHORD_FREQS : ALL_FREE_FREQS;
+}
+
+function selectInstrument(id) {
+  const inst = INSTRUMENTS.find((item) => item.id === id);
+  if (!inst) return;
+  selectedInstrumentId = inst.id;
+  syncInstrumentButtons();
+  try {
+    window.localStorage.setItem(INSTRUMENT_STORAGE_KEY, inst.id);
+  } catch {
+    // Ignore storage errors.
+  }
+  if (audio) {
+    audio.setInstrument(inst.id);
+    audio.preload(getPreloadFreqsForMode(), [inst.id]);
+  }
+}
+
+for (const inst of INSTRUMENTS) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = inst.name;
+  btn.dataset.inst = inst.id;
+  btn.addEventListener('click', () => selectInstrument(inst.id));
+  instBar.appendChild(btn);
+  instButtons.set(inst.id, btn);
+}
+syncInstrumentButtons();
+
+let lastSplitKey = '';
+function syncSplitUi(force = false) {
+  splitBtn.setAttribute('aria-pressed', String(CONFIG.split));
+  splitPanel.hidden = !CONFIG.split;
+  if (!CONFIG.split) {
+    lastSplitKey = '';
+    return;
+  }
+
+  const slots =
+    CONFIG.mode === 'hands'
+      ? [0, 1, 2, 3, 4]
+      : [...freeStrings.strings].map((s) => s.slot).sort((a, b) => a - b);
+  const key = `${CONFIG.mode}:${slots.join(',')}`;
+  if (!force && key === lastSplitKey) return;
+  lastSplitKey = key;
+
+  if (slots.length === 0) {
+    const empty = document.createElement('span');
+    empty.className = 'split-empty';
+    empty.textContent = 'Draw a string to assign its voice';
+    splitPanel.replaceChildren(empty);
+    return;
+  }
+
+  const items = slots.map((slot) => {
+    const wrap = document.createElement('label');
+    wrap.className = 'split-item';
+    const selectId = `split-slot-${slot}`;
+    wrap.htmlFor = selectId;
+
+    const caption = document.createElement('span');
+    caption.textContent = `String ${slot + 1}`;
+
+    const select = document.createElement('select');
+    select.id = selectId;
+    for (const inst of INSTRUMENTS) {
+      const opt = document.createElement('option');
+      opt.value = inst.id;
+      opt.textContent = inst.name;
+      select.appendChild(opt);
+    }
+    select.value = SHORT_BY_ID.has(CONFIG.stringVoices[slot]) ? CONFIG.stringVoices[slot] : 'acoustic';
+    select.addEventListener('change', () => {
+      if (audio) {
+        audio.setStringVoice(slot, select.value);
+        if (CONFIG.mode === 'hands') {
+          players[0].voice.pluck(slot, 0.6, slot);
+        } else {
+          const str = freeStrings.strings.find((s) => s.slot === slot);
+          if (str) audio.pluckFreq(str.freq, 0.6, str.id, str.slot);
+        }
+      } else {
+        CONFIG.stringVoices[slot] = select.value;
+        saveVoiceSettings();
+      }
+    });
+
+    wrap.append(caption, select);
+    return wrap;
+  });
+
+  splitPanel.replaceChildren(...items);
+}
+
+function toggleSplitVoices() {
+  CONFIG.split = !CONFIG.split;
+  saveVoiceSettings();
+  if (CONFIG.split && audio) {
+    audio.preloadSplitVoices(getPreloadFreqsForMode());
+  }
+  syncSplitUi(true);
+}
+
+splitBtn.addEventListener('click', toggleSplitVoices);
+syncSplitUi(true);
+
+window.__instrumentTest = () => {
+  let sr = audioCtx?.sampleRate;
+  let tempCtx = null;
+  if (!sr) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    tempCtx = new AudioCtx();
+    sr = tempCtx.sampleRate;
+  }
+
+  const testFreqs = [98, 164.81, 329.63, 659.26];
+  const i0 = Math.floor(0.15 * sr);
+  const i1 = Math.floor(0.55 * sr);
+  const rows = [];
+
+  for (const inst of INSTRUMENTS) {
+    for (const freq of testFreqs) {
+      const { samples, rate } = renderNote(inst, freq, sr);
+      let hasNonFinite = false;
+      let peak = 0;
+      for (let i = 0; i < samples.length; i += 1) {
+        const val = samples[i];
+        if (!Number.isFinite(val)) hasNonFinite = true;
+        const absVal = Math.abs(val);
+        if (absVal > peak) peak = absVal;
+      }
+
+      const N = Math.round(sr / freq);
+      const autocorr = (lag) => {
+        let sum = 0;
+        for (let i = i0; i < i1; i += 1) {
+          sum += samples[i] * samples[i + lag];
+        }
+        return sum;
+      };
+
+      let bestLag = N - 3;
+      let bestSum = -Infinity;
+      for (let lag = N - 3; lag <= N + 2; lag += 1) {
+        const s = autocorr(lag);
+        if (s > bestSum) {
+          bestSum = s;
+          bestLag = lag;
+        }
+      }
+
+      const y1 = autocorr(bestLag - 1);
+      const y2 = bestSum;
+      const y3 = autocorr(bestLag + 1);
+      const denom = 2 * (y1 - 2 * y2 + y3);
+      const delta = denom !== 0 ? (y1 - y3) / denom : 0;
+      const p = bestLag + delta;
+      const cents = 1200 * Math.log2(sr / (p / rate) / freq);
+
+      const ok =
+        !hasNonFinite &&
+        samples[samples.length - 1] === 0 &&
+        peak <= 0.9 + 0.000001 &&
+        Math.abs(cents) <= 5;
+
+      rows.push({
+        instrument: inst.id,
+        freq,
+        cents: Number(cents.toFixed(2)),
+        peak: Number(peak.toFixed(4)),
+        lastSample: samples[samples.length - 1],
+        status: ok ? 'ok' : 'FAIL',
+      });
+    }
+  }
+
+  if (tempCtx) tempCtx.close();
+  console.table(rows);
+  return rows;
+};
 
 function createPlayerState(id, label, accentHex, stringColor, fxHues) {
   return {
@@ -190,14 +435,28 @@ function switchMode() {
   if (CONFIG.mode === 'free') {
     twoPlayerMode = false;
   }
+  if (audio) {
+    audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
+    if (CONFIG.split) audio.preloadSplitVoices(getPreloadFreqsForMode());
+  }
   syncTwoPlayerButton();
+  syncSplitUi(true);
 }
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
+  if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) {
+    return;
+  }
   if (e.key === 'd' || e.key === 'D') {
     debugOverlay = !debugOverlay;
+  } else if (e.key === 'v' || e.key === 'V') {
+    toggleSplitVoices();
+  } else if (e.key === 'i' || e.key === 'I') {
+    const idx = INSTRUMENTS.findIndex((inst) => inst.id === selectedInstrumentId);
+    const step = e.shiftKey ? -1 : 1;
+    const next = INSTRUMENTS[(idx + step + INSTRUMENTS.length) % INSTRUMENTS.length];
+    selectInstrument(next.id);
   } else if (e.key === 'k' || e.key === 'K') {
     CONFIG.skeleton = CONFIG.skeleton === 'demo' ? 'mono' : 'demo';
   } else if (e.key === 'g' || e.key === 'G') {
@@ -224,9 +483,15 @@ window.addEventListener('keydown', (e) => {
       }
     }
   } else if (e.key === 'z' || e.key === 'Z' || e.key === 'Backspace') {
-    if (CONFIG.mode === 'free') freeStrings.removeLast();
+    if (CONFIG.mode === 'free') {
+      freeStrings.removeLast();
+      syncSplitUi();
+    }
   } else if (e.key === 'c' || e.key === 'C') {
-    if (CONFIG.mode === 'free') freeStrings.clear();
+    if (CONFIG.mode === 'free') {
+      freeStrings.clear();
+      syncSplitUi();
+    }
   }
 });
 
@@ -488,7 +753,7 @@ function updatePlayer(player, pair, detected, w, h, now, dtSeconds) {
       }
       if (player.voice) {
         const t0 = performance.now();
-        player.voice.pluck(ev.string, velocity);
+        player.voice.pluck(ev.string, velocity, ev.string);
         pluckLatencies.push(performance.now() - t0);
         if (pluckLatencies.length >= 20) {
           logLatencyBatch();
@@ -592,15 +857,18 @@ function drawHud(handCount, nowMs) {
     }
   }
 
-  // Top-right corner: mode name + RTT (hidden at <= 600 px)
+  // Top-right corner: instrument short name + mode + RTT (hidden at <= 600 px)
+  const currentInst = INSTRUMENTS.find((inst) => inst.id === selectedInstrumentId) ?? INSTRUMENTS[0];
   if (!compact) {
     const modeLabel = isFree
       ? 'FREE'
       : `HANDS · ${CONFIG.tuningMode.toUpperCase()}${twoPlayerMode ? ' · 2P' : ''}`;
-    drawCornerPair('MODE', modeLabel, w - pad, pad, 'right');
+    drawCornerPair('MODE', `${modeLabel} · ${currentInst.short}`, w - pad, pad, 'right');
     if (netRttMs !== null) {
       drawCornerPair('RTT', `${netRttMs} MS`, w - pad, pad + lineH, 'right');
     }
+  } else {
+    drawCornerPair('INST', currentInst.short, pad, tlNextY, 'left');
   }
 
   // Bottom-left corner: last note name (hidden at <= 600 px)
@@ -689,6 +957,18 @@ function drawHud(handCount, nowMs) {
     }
   }
   hudCtx.restore();
+}
+
+function drawSplitLabel(ctx, a, b, slot) {
+  const voiceId = CONFIG.stringVoices?.[slot];
+  const short = SHORT_BY_ID.get(voiceId);
+  if (!short) return;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  ctx.fillText(short, a.x + nx * 14, a.y + ny * 14);
 }
 
 function drawFrame() {
@@ -784,13 +1064,14 @@ function drawFrame() {
         freeFx.emitSparks((str.a.x + str.b.x) * 0.5, (str.a.y + str.b.y) * 0.5, -dy / len, dx / len, 500, 72);
         freeFx.addFlash((str.a.x + str.b.x) * 0.5, (str.a.y + str.b.y) * 0.5, now, 0.6);
         if (audio) {
-          audio.pluckFreq(str.freq, 0.4, str.id);
+          audio.pluckFreq(str.freq, 0.4, str.id, str.slot);
         }
       }
       for (const pt of snappedPoints) {
         freeFx.emitSparks(pt.x, pt.y, 0, -1, 500, 72);
         freeFx.addFlash(pt.x, pt.y, now, 0.6);
       }
+      syncSplitUi();
 
       // Free-mode mute (left hand pinch) and vibrato (right hand wrist speed) act on all voices.
       const sortedHands = [...detectedHands].sort((a, b) => a[0].x - b[0].x);
@@ -839,7 +1120,7 @@ function drawFrame() {
             net.sendPluck(str.freq, velocity);
           }
           if (audio) {
-            audio.pluckFreq(str.freq, velocity, str.id);
+            audio.pluckFreq(str.freq, velocity, str.id, str.slot);
           }
         }
       }
@@ -874,12 +1155,35 @@ function drawFrame() {
   if (CONFIG.mode === 'hands') {
     for (const player of players) {
       drawStrings(fxCtx, player.web, player.stringColor);
+      if (CONFIG.split && player.web.visible) {
+        fxCtx.save();
+        fxCtx.font = '500 10px "JetBrains Mono", ui-monospace, Consolas, monospace';
+        fxCtx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+        fxCtx.textAlign = 'center';
+        fxCtx.textBaseline = 'middle';
+        for (let s = 0; s < player.web.strings.length; s += 1) {
+          const str = player.web.strings[s];
+          drawSplitLabel(fxCtx, str.a, str.b, s);
+        }
+        fxCtx.restore();
+      }
     }
     for (const player of players) {
       player.fx.draw(fxCtx, player.web, now);
     }
   } else {
     drawFreeStrings(fxCtx, freeStrings, freeFx.activeVibrations);
+    if (CONFIG.split && freeStrings.strings.length > 0) {
+      fxCtx.save();
+      fxCtx.font = '500 10px "JetBrains Mono", ui-monospace, Consolas, monospace';
+      fxCtx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+      fxCtx.textAlign = 'center';
+      fxCtx.textBaseline = 'middle';
+      for (const str of freeStrings.strings) {
+        drawSplitLabel(fxCtx, str.a, str.b, str.slot);
+      }
+      fxCtx.restore();
+    }
     freeFx.drawVibrations(fxCtx, freeStrings.strings, now);
     freeFx.drawFlashes(fxCtx, now);
     freeFx.drawSparks(fxCtx);
@@ -990,7 +1294,11 @@ startBtn.addEventListener('click', async () => {
       audioCtx = new AudioContext({ latencyHint: 'interactive' });
       await audioCtx.resume();
       audio = createAudio(audioCtx);
-      audio.preload([...new Set([...ALL_PRELOAD_FREQS, ...ALL_FREE_FREQS])]);
+      audio.setInstrument(selectedInstrumentId);
+      audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
+      if (CONFIG.split) {
+        audio.preloadSplitVoices(getPreloadFreqsForMode());
+      }
       for (const player of players) {
         player.voice = audio.createPlayer(player.id);
         player.voice.setTuning(getActivePreset(player.chordIndex).freqs);
@@ -1000,7 +1308,7 @@ startBtn.addEventListener('click', async () => {
       drums = createDrums(audioCtx, audio.compressor);
       drums.setBpm(Number(bpmRange.value));
       net = createNetJam({
-        allowedFreqs: ALL_PRELOAD_FREQS,
+        allowedFreqs: [...new Set([...ALL_PRELOAD_FREQS, ...ALL_FREE_FREQS])],
         onRemotePluck(freq, velocity) {
           audio.playFrequency(freq, velocity);
           const idx = remoteHitCount % 5;
