@@ -947,6 +947,7 @@ function resetTablaSession() {
 function switchMode() {
   const nextIndex = (VALID_MODES.indexOf(CONFIG.mode) + 1) % VALID_MODES.length;
   CONFIG.mode = VALID_MODES[nextIndex];
+  console.log('[mode]', CONFIG.mode);
   try {
     window.localStorage.setItem(MODE_STORAGE_KEY, CONFIG.mode);
   } catch {
