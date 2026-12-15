@@ -885,7 +885,20 @@ function syncTwoPlayerButton() {
   }
 }
 
+const modeButtons = document.querySelectorAll('#modeBar .mode-btn');
+for (const btn of modeButtons) {
+  btn.addEventListener('click', () => {
+    switchMode(btn.dataset.mode);
+    btn.blur();
+  });
+}
+
 function syncModeUi() {
+  for (const btn of modeButtons) {
+    const active = btn.dataset.mode === CONFIG.mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
   const isTabla = CONFIG.mode === 'tabla';
   instBar.hidden = isTabla;
   splitBtn.hidden = isTabla;
@@ -904,9 +917,13 @@ function syncModeUi() {
   }
 }
 
-function switchMode() {
-  const nextIndex = (VALID_MODES.indexOf(CONFIG.mode) + 1) % VALID_MODES.length;
-  CONFIG.mode = VALID_MODES[nextIndex];
+function switchMode(target) {
+  if (VALID_MODES.includes(target)) {
+    CONFIG.mode = target;
+  } else {
+    const nextIndex = (VALID_MODES.indexOf(CONFIG.mode) + 1) % VALID_MODES.length;
+    CONFIG.mode = VALID_MODES[nextIndex];
+  }
   console.log('[mode]', CONFIG.mode);
   try {
     window.localStorage.setItem(MODE_STORAGE_KEY, CONFIG.mode);
