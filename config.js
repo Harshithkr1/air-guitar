@@ -50,9 +50,19 @@ export const CONFIG = {
   // Pinch detector thresholds (gap / palm) with hysteresis.
   pinchOn: 0.25,
   pinchOff: 0.35,
+  // Anti-false-pinch: frames in a row the gap must stay small before a pinch starts (detection frames, not display frames).
+  pinchConfirmFrames: 2,
+  // Hands smaller than this fraction of frame width are treated as phantom detections and cannot pinch.
+  minPalmFrac: 0.04,
+  // After a pinch ends, ignore that hand's fingertips for plucking for this long (ms), so releasing never plucks.
+  postPinchQuietMs: 250,
+  // A drawn string is only created if both pinches were held at least this long (ms).
+  minDraftMs: 250,
+  // Two pinching hands whose wrists are closer than this fraction of frame width are the same hand detected twice.
+  minWristSepFrac: 0.05,
   // Free-string editor limits and geometry (fractions of frame width W).
   maxStrings: 8,
-  minLength: 0.05,
+  minLength: 0.08,
   endGrabRadius: 0.04,
   snapDistance: 0.05,
   // Top-level interaction mode: 'free' or 'hands' (toggled with key M).

@@ -95,7 +95,11 @@ export function createFreeStrings(config) {
         continue;
       }
       const str = strings[idx];
-      if (!p || !p.pinching || p.justEnded) {
+      if (!p || !p.visible) {
+        // Tracking dropout is not a release: put the end back where it was grabbed.
+        str[grab.endKey] = { x: grab.origin.x, y: grab.origin.y };
+        grabs.delete(handId);
+      } else if (!p.pinching || p.justEnded) {
         const released = p ? p.point : str[grab.endKey];
         const snapRes = snapPoint(released, strings, str.id, snapDistPx);
         str[grab.endKey] = snapRes.pt;
@@ -118,13 +122,21 @@ export function createFreeStrings(config) {
     if (draft) {
       const pA = byId.get(draft.idA);
       const pB = byId.get(draft.idB);
-      if (pA) draft.a = { x: pA.point.x, y: pA.point.y };
-      if (pB) draft.b = { x: pB.point.x, y: pB.point.y };
-
-      if (!pA || !pA.pinching || pA.justEnded || !pB || !pB.pinching || pB.justEnded) {
-        const created = commitString(draft.a, draft.b, minLenPx, snapDistPx, W, nowMs, snappedPoints);
-        if (created) committed.push(created);
+      const lost = !pA || !pA.visible || !pB || !pB.visible;
+      if (lost) {
+        // A hand vanished (tracking dropout): cancel the draft, never create a string from it.
         draft = null;
+      } else {
+        draft.a = { x: pA.point.x, y: pA.point.y };
+        draft.b = { x: pB.point.x, y: pB.point.y };
+        if (!pA.pinching || pA.justEnded || !pB.pinching || pB.justEnded) {
+          const heldLongEnough = nowMs - draft.startMs >= (config.minDraftMs ?? 0);
+          if (heldLongEnough) {
+            const created = commitString(draft.a, draft.b, minLenPx, snapDistPx, W, nowMs, snappedPoints);
+            if (created) committed.push(created);
+          }
+          draft = null;
+        }
       }
     }
 
@@ -135,7 +147,11 @@ export function createFreeStrings(config) {
 
       const hit = findNearestEnd(p.point, strings, grabRadiusPx, { isTaken: isEndGrabbed });
       if (hit) {
-        grabs.set(p.id, { stringId: hit.str.id, endKey: hit.endKey });
+        grabs.set(p.id, {
+          stringId: hit.str.id,
+          endKey: hit.endKey,
+          origin: { x: hit.str[hit.endKey].x, y: hit.str[hit.endKey].y },
+        });
         hit.str[hit.endKey] = { x: p.point.x, y: p.point.y };
       }
     }
@@ -148,8 +164,13 @@ export function createFreeStrings(config) {
       if (freePinchers.length >= 2) {
         const pA = freePinchers[0];
         const pB = freePinchers[1];
-        if (pA.justStarted || pB.justStarted) {
+        const wristA = pA.pose?.[0];
+        const wristB = pB.pose?.[0];
+        const sameHand =
+          wristA && wristB && dist(wristA, wristB) < (config.minWristSepFrac ?? 0) * W;
+        if ((pA.justStarted || pB.justStarted) && !sameHand) {
           draft = {
+            startMs: nowMs,
             idA: pA.id,
             idB: pB.id,
             a: { x: pA.point.x, y: pA.point.y },
@@ -284,24 +305,24 @@ export function drawFreeStrings(ctx, freeStrings, activeVibrations = null) {
   });
   const W = 1000;
 
-  // Test 1: 40 px pinch (< 0.05 * 1000 = 50 px) creates nothing.
+  // Test 1: 40 px pinch (< 0.08 * 1000 = 80 px) creates nothing.
   const fs1 = createFreeStrings(CONFIG);
   fs1.update([mkPinch('L', 100, 200, true, true), mkPinch('R', 140, 200, true, true)], W, 0);
-  fs1.update([mkPinch('L', 100, 200, false, false, true), mkPinch('R', 140, 200, true, false)], W, 33);
+  fs1.update([mkPinch('L', 100, 200, false, false, true), mkPinch('R', 140, 200, true, false)], W, 300);
   console.assert(fs1.strings.length === 0, 'U2 test 1 failed: 40 px pinch should create nothing');
 
   // Test 2: 400 px pinch commits one string.
   const fs2 = createFreeStrings(CONFIG);
   fs2.update([mkPinch('L', 100, 200, true, true), mkPinch('R', 500, 200, true, true)], W, 0);
-  fs2.update([mkPinch('L', 100, 200, false, false, true), mkPinch('R', 500, 200, true, false)], W, 33);
+  fs2.update([mkPinch('L', 100, 200, false, false, true), mkPinch('R', 500, 200, true, false)], W, 300);
   console.assert(fs2.strings.length === 1, 'U2 test 2 failed: 400 px pinch should commit one string');
 
   // Test 3: a ninth string removes the oldest (id 1 evicted, length stays 8).
   const fs3 = createFreeStrings(CONFIG);
   for (let i = 0; i < 9; i += 1) {
     const y = 100 + i * 60;
-    fs3.update([mkPinch('L', 100, y, true, true), mkPinch('R', 500, y, true, true)], W, i * 100);
-    fs3.update([mkPinch('L', 100, y, false, false, true), mkPinch('R', 500, y, true, false)], W, i * 100 + 33);
+    fs3.update([mkPinch('L', 100, y, true, true), mkPinch('R', 500, y, true, true)], W, i * 400);
+    fs3.update([mkPinch('L', 100, y, false, false, true), mkPinch('R', 500, y, true, false)], W, i * 400 + 300);
   }
   console.assert(
     fs3.strings.length === CONFIG.maxStrings && fs3.strings[0].id === 2,

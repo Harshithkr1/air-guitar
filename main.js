@@ -616,7 +616,7 @@ window.__pinchTest = () => {
     const s1 = byId(r1, id);
     const s2 = byId(r2, id);
     const s3 = byId(r3, id);
-    const ok = Boolean(s1?.pinching === true && s2?.pinching === true && s3?.pinching === false);
+    const ok = Boolean(s1?.pinching === false && s2?.pinching === true && s3?.pinching === false);
     results[id] = ok ? 'ok' : 'FAIL';
     console.log(`__pinchTest ${id}:`, results[id], {
       call1: s1?.pinching,
@@ -1163,7 +1163,10 @@ function buildFreeTips(hands, pinches, frameWidth) {
               ? `L${Math.floor(i / 2) + 1}`
               : `R${Math.floor(i / 2) + 1}`;
 
-    if (pinchById.get(id)?.pinching) continue;
+    const tipPinch = pinchById.get(id);
+    if (tipPinch?.pinching) continue;
+    // Right after a pinch is released the fingers are still near the string they just made; never pluck then.
+    if (tipPinch && tipPinch.sinceEndMs < CONFIG.postPinchQuietMs) continue;
 
     for (const lmId of FREE_TIP_IDS) {
       const key = `${id}${lmId}`;

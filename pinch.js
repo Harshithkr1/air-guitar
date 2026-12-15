@@ -44,6 +44,8 @@ export function createPinch(config) {
       if (!prev) {
         prev = {
           pinching: false,
+          onCount: 0,
+          lastEndMs: -Infinity,
           point: { ...rawPoint },
           indexTip: { ...indexTip },
           pose,
@@ -63,13 +65,23 @@ export function createPinch(config) {
 
       const wasPinching = prev.pinching;
       let nextPinching = wasPinching;
-      if (palm > 1e-6) {
-        if (!wasPinching && gap < config.pinchOn * palm) {
-          nextPinching = true;
-        } else if (wasPinching && gap > config.pinchOff * palm) {
+      const minPalmPx = (config.minPalmFrac ?? 0) * frameWidth;
+      const confirmFrames = config.pinchConfirmFrames ?? 1;
+      if (palm > 1e-6 && palm >= minPalmPx) {
+        if (!wasPinching) {
+          // A pinch only starts after the gap stays small for several detection frames in a row (kills one-frame noise).
+          prev.onCount = gap < config.pinchOn * palm ? prev.onCount + 1 : 0;
+          if (prev.onCount >= confirmFrames) {
+            nextPinching = true;
+            prev.onCount = 0;
+          }
+        } else if (gap > config.pinchOff * palm) {
           nextPinching = false;
         }
+      } else {
+        prev.onCount = 0;
       }
+      if (wasPinching && !nextPinching) prev.lastEndMs = nowMs;
       prev.pinching = nextPinching;
 
       out.push({
@@ -82,6 +94,7 @@ export function createPinch(config) {
         pose: prev.pose,
         ratio,
         lastSeenMs: prev.lastSeenMs,
+        sinceEndMs: nowMs - prev.lastEndMs,
         held: false,
         visible: true,
       });
@@ -101,6 +114,7 @@ export function createPinch(config) {
           pose: prev.pose,
           ratio: prev.ratio,
           lastSeenMs: prev.lastSeenMs,
+          sinceEndMs: nowMs - prev.lastEndMs,
           held: true,
           visible: true,
         });
