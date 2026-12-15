@@ -107,6 +107,13 @@ export const CONFIG = {
     tailSeconds: 0.04,
     minTailPx: 2,
   },
+  // Tabla hand strikes: speeds are fractions of frame width per second (downward index fingertip).
+  tablaHands: {
+    hitSpeed: 0.55,
+    fullSpeed: 1.0,
+    rearmSpeed: 0.2,
+    rearmMs: 120,
+  },
   // Tabla modal synthesis tuning (B3..G#4, default E4 329.63 Hz).
   tabla: {
     tonic: 329.63,

@@ -4,6 +4,7 @@ import { createStringWeb, drawStrings } from './strings.js';
 import { createStrumDetector } from './strum.js';
 import { createAudio, TABLA_TONICS, scheduleBeats } from './audio.js';
 import { RECIPES, renderStroke, dayanStroke, bayanStroke, BOLS, THEKAS } from './tabla.js';
+import { createTablaHands, meendSemitones } from './tablaHands.js';
 import { INSTRUMENTS, renderNote } from './instruments.js';
 import { createDrums } from './drums.js';
 import { createFx } from './fx.js';
@@ -863,6 +864,9 @@ let tablaTiReFlip = false;
 let tablaLastCentreMs = 0;
 let tablaHudLabel = '';
 let tablaHudLabelUntil = 0;
+const tablaHands = createTablaHands(CONFIG.tablaHands);
+let tablaLastHit = null; // { src, stroke } of the most recent drum hit, so meend can bend it
+let tablaMeend = null; // { handId, src, d0, untilMs } while a bayan pitch glide is active
 
 // 1-second rolling counters so HUD readouts stay readable instead of jittering every frame.
 let fpsWindowStart = 0;
@@ -931,6 +935,8 @@ function switchMode(target) {
     // Ignore storage errors.
   }
   freeStrum.reset();
+  tablaHands.reset();
+  endTablaMeend();
   for (const player of players) {
     player.strum.reset();
     player.pinching = false;
@@ -1247,7 +1253,7 @@ function getTablaPads(w, h) {
   return { dayan, bayan };
 }
 
-function handleTablaPointerHit(x, y, nowMs) {
+function handleTablaPointerHit(x, y, nowMs, opts = {}) {
   const { dayan, bayan } = getTablaPads(stageWidth, stageHeight);
   const rDayan = Math.hypot(x - dayan.x, y - dayan.y) / dayan.r;
   const rBayan = Math.hypot(x - bayan.x, y - bayan.y) / bayan.r;
@@ -1279,7 +1285,8 @@ function handleTablaPointerHit(x, y, nowMs) {
     stroke = bayanStroke(r);
   }
 
-  audio.playStroke(stroke, 0.85);
+  const src = audio.playStroke(stroke, opts.velocity ?? 0.85);
+  tablaLastHit = { src, stroke };
   tablaRings.push({ x: pad.x, y: pad.y, baseR: pad.r, t0: nowMs });
   if (tablaRings.length > 16) tablaRings.shift();
 
@@ -1349,6 +1356,25 @@ function drawTablaPads(ctx, w, h, nowMs) {
   ctx.fillText('KE', bayan.x, bayan.y - 0.8 * bayan.r);
   ctx.fillText('GE', bayan.x - 0.1 * bayan.r, bayan.y - 0.22 * bayan.r);
   ctx.fillText('BAYAN', bayan.x, bayan.y + bayan.r + 16);
+
+  // Index fingertip markers: white ring in the air, lime dot while over a drum (a fast downward flick there strikes it).
+  for (const hand of detectedHands) {
+    const tip = hand[8];
+    if (!tip) continue;
+    const over =
+      Math.hypot(tip.x - dayan.x, tip.y - dayan.y) <= dayan.r ||
+      Math.hypot(tip.x - bayan.x, tip.y - bayan.y) <= bayan.r;
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, over ? 9 : 6, 0, Math.PI * 2);
+    if (over) {
+      ctx.fillStyle = 'rgba(214, 240, 74, 0.9)';
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  }
 
   // Growing & fading lime hit rings (450 ms)
   for (let i = tablaRings.length - 1; i >= 0; i -= 1) {
@@ -1811,6 +1837,7 @@ function drawFrame() {
   } else if (CONFIG.mode === 'tabla') {
     pinchStates = [];
     freePinching = false;
+    if (detected) updateTablaHands(w, h, now);
   } else {
     if (detected || (detectedHands.length === 0 && pinchStates.length > 0)) {
       pinchStates = pinch.update(detectedHands, now, w);
@@ -2073,6 +2100,41 @@ function createAudioCtxSync() {
       audioCtxInitError = null;
     } catch (err) {
       audioCtxInitError = err;
+    }
+  }
+}
+
+function endTablaMeend() {
+  if (tablaMeend && audio) audio.releaseStroke(tablaMeend.src);
+  tablaMeend = null;
+}
+
+// Hand strikes: a fast downward index fingertip over a drum plays that zone. A Ge hit can then be glided up (meend)
+// by moving the striking palm toward the syahi dot (the dark spot) of the bayan.
+function updateTablaHands(w, h, now) {
+  if (!audio || !audioCtx || !startPressed) return;
+  const pads = getTablaPads(w, h);
+  const res = tablaHands.update(detectedHands, now, pads, w);
+  for (const ev of res.hits) {
+    const stroke = handleTablaPointerHit(ev.x, ev.y, now, { velocity: ev.velocity });
+    console.log('[tabla]', 'hand hit', stroke, ev.drum, ev.velocity.toFixed(2));
+    if (stroke === 'ge' && tablaLastHit?.src) {
+      endTablaMeend();
+      tablaMeend = {
+        handId: ev.handId,
+        src: tablaLastHit.src,
+        d0: Math.hypot(ev.palm.x - pads.bayan.syahiX, ev.palm.y - pads.bayan.syahiY),
+        untilMs: now + 1500,
+      };
+    }
+  }
+  if (tablaMeend) {
+    const hand = res.hands.find((item) => item.id === tablaMeend.handId);
+    if (!hand || now > tablaMeend.untilMs) {
+      endTablaMeend();
+    } else {
+      const syahi = { x: pads.bayan.syahiX, y: pads.bayan.syahiY };
+      audio.bendStroke(tablaMeend.src, meendSemitones(hand.points[9], syahi, tablaMeend.d0, pads.bayan.r));
     }
   }
 }
