@@ -40,8 +40,10 @@ export const CONFIG = {
   vibratoSmoothing: 0.35,
   vibratoFullSpeedPx: 600,
   vibratoMaxCents: 30,
-  // Maximum hands tracked simultaneously (2 players x 2 hands).
-  numHands: 4,
+  // Maximum hands tracked simultaneously by MediaPipe.
+  numHands: 2,
+  // Minimum detection, presence, and tracking confidence for MediaPipe HandLandmarker.
+  handConfidence: 0.35,
   // Distinct neon palettes for Player A (cyan) and Player B (pink/amber).
   playerAHues: [180, 190, 200, 175, 195],
   playerBHues: [325, 340, 35, 45, 315],

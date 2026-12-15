@@ -373,6 +373,47 @@ window.__instrumentTest = () => {
   return rows;
 };
 
+window.__pinchTest = () => {
+  const makeFakeHand = (cx, cy, gapPx) => {
+    const hand = Array.from({ length: 21 }, (_, idx) => ({
+      x: cx + (idx % 5) * 6 - 12,
+      y: cy - Math.floor(idx / 5) * 28,
+    }));
+    // Hand scale = max(dist(0,9)=120, dist(5,17)=50, dist(0,5)=103) = 120 px
+    hand[0] = { x: cx, y: cy };
+    hand[5] = { x: cx - 25, y: cy - 100 };
+    hand[9] = { x: cx, y: cy - 120 };
+    hand[17] = { x: cx + 25, y: cy - 100 };
+    hand[4] = { x: cx - gapPx / 2, y: cy - 150 };
+    hand[8] = { x: cx + gapPx / 2, y: cy - 150 };
+    return hand;
+  };
+
+  const testPinch = createPinch(CONFIG);
+  const frameW = 1280;
+  const r1 = testPinch.update([makeFakeHand(300, 400, 10), makeFakeHand(900, 400, 10)], 0, frameW);
+  const r2 = testPinch.update([makeFakeHand(300, 400, 10), makeFakeHand(900, 400, 10)], 33, frameW);
+  const r3 = testPinch.update([makeFakeHand(300, 400, 60), makeFakeHand(900, 400, 60)], 66, frameW);
+
+  const byId = (arr, id) => arr.find((item) => item.id === id);
+  const results = {};
+  for (const id of ['L', 'R']) {
+    const s1 = byId(r1, id);
+    const s2 = byId(r2, id);
+    const s3 = byId(r3, id);
+    const ok = Boolean(s1?.pinching === true && s2?.pinching === true && s3?.pinching === false);
+    results[id] = ok ? 'ok' : 'FAIL';
+    console.log(`__pinchTest ${id}:`, results[id], {
+      call1: s1?.pinching,
+      call2: s2?.pinching,
+      call3: s3?.pinching,
+      ratio1: s1 ? Number(s1.ratio.toFixed(3)) : null,
+      ratio3: s3 ? Number(s3.ratio.toFixed(3)) : null,
+    });
+  }
+  return results;
+};
+
 function createPlayerState(id, label, accentHex, stringColor, fxHues) {
   return {
     id,
@@ -926,7 +967,11 @@ function drawHud(handCount, nowMs) {
     const pinchSummary =
       visiblePinches.length > 0
         ? visiblePinches
-            .map((p) => `${p.id}:${p.pinching ? 'YES' : 'NO'}(${Number.isFinite(p.ratio) ? p.ratio.toFixed(2) : '--'})`)
+            .map((p) => {
+              const ratioText = Number.isFinite(p.ratio) ? p.ratio.toFixed(2) : '--';
+              const agoMs = Number.isFinite(p.lastSeenMs) ? Math.max(0, Math.round(nowMs - p.lastSeenMs)) : 0;
+              return `${p.id}:${p.pinching ? 'YES' : 'NO'}(${ratioText},${agoMs}MS)`;
+            })
             .join(' ')
         : 'NONE';
     drawCornerPair('HANDS', `${handCount} · PLUCKS ${pluckCount}`, pad, tlNextY, 'left');
@@ -950,11 +995,35 @@ function drawHud(handCount, nowMs) {
     drawCornerPair('INST', currentInst.short, pad, tlNextY, 'left');
   }
 
-  // Bottom-left corner: last note name (hidden at <= 600 px)
+  // Bottom-left corner: persistent HANDS count + L/R indicators (and last note above it at > 600 px)
   hudCtx.textBaseline = 'bottom';
   if (!compact) {
-    drawCornerPair('LAST NOTE', lastNoteName.toUpperCase(), pad, h - pad, 'left');
+    drawCornerPair('LAST NOTE', lastNoteName.toUpperCase(), pad, h - pad - lineH, 'left');
   }
+
+  const hasL =
+    detectedHands.length >= 2 ||
+    (detectedHands.length === 1 && detectedHands[0][0].x < w / 2);
+  const hasR =
+    detectedHands.length >= 2 ||
+    (detectedHands.length === 1 && detectedHands[0][0].x >= w / 2);
+  let hx = pad;
+  const hy = h - pad;
+  hudCtx.textAlign = 'left';
+  hudCtx.fillStyle = '#8b8d84';
+  const handsLabel = 'HANDS ';
+  hudCtx.fillText(handsLabel, hx, hy);
+  hx += hudCtx.measureText(handsLabel).width;
+  hudCtx.fillStyle = '#f1f1ec';
+  const countText = `${detectedHands.length} `;
+  hudCtx.fillText(countText, hx, hy);
+  hx += hudCtx.measureText(countText).width + 4;
+  hudCtx.fillStyle = hasL ? '#d6f04a' : '#8b8d84';
+  const lText = 'L ';
+  hudCtx.fillText(lText, hx, hy);
+  hx += hudCtx.measureText(lText).width + 2;
+  hudCtx.fillStyle = hasR ? '#d6f04a' : '#8b8d84';
+  hudCtx.fillText('R', hx, hy);
 
   // Bottom-right corner: FPS (plus LOW when bloom is disabled)
   const fpsText = `${detectFps} / ${renderFps}${CONFIG.bloom ? '' : ' · LOW'}`;

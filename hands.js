@@ -35,7 +35,10 @@ export async function createHandTracker() {
         },
         // VIDEO mode tracks across consecutive frames using timestamps instead of treating each frame independently.
         runningMode: 'VIDEO',
-        numHands: CONFIG.numHands,
+        numHands: 2,
+        minHandDetectionConfidence: CONFIG.handConfidence,
+        minHandPresenceConfidence: CONFIG.handConfidence,
+        minTrackingConfidence: CONFIG.handConfidence,
       });
       console.log(`[Hands 5] HandLandmarker ready, active delegate: ${delegate}`);
       if (msg && msg.textContent === 'Loading hand model...') msg.textContent = '';

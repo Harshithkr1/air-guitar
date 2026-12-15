@@ -25,7 +25,11 @@ export function createPinch(config) {
     for (const { id, hand } of assignIds(list, frameWidth)) {
       seenIds.add(id);
 
-      const palm = Math.hypot(hand[9].x - hand[0].x, hand[9].y - hand[0].y);
+      const d09 = Math.hypot(hand[9].x - hand[0].x, hand[9].y - hand[0].y);
+      const d517 = Math.hypot(hand[17].x - hand[5].x, hand[17].y - hand[5].y);
+      const d05 = Math.hypot(hand[5].x - hand[0].x, hand[5].y - hand[0].y);
+      // A tilted hand makes one of these shorter; the largest stays closest to the real hand size.
+      const palm = Math.max(d09, d517, d05);
       const gap = Math.hypot(hand[8].x - hand[4].x, hand[8].y - hand[4].y);
       const ratio = palm > 1e-6 ? gap / palm : Infinity;
 
@@ -34,6 +38,7 @@ export function createPinch(config) {
         y: (hand[4].y + hand[8].y) * 0.5,
       };
       const indexTip = { x: hand[8].x, y: hand[8].y };
+      const pose = hand.map((pt) => ({ x: pt.x, y: pt.y }));
 
       let prev = states.get(id);
       if (!prev) {
@@ -41,6 +46,7 @@ export function createPinch(config) {
           pinching: false,
           point: { ...rawPoint },
           indexTip: { ...indexTip },
+          pose,
           ratio,
           lastSeenMs: nowMs,
         };
@@ -50,6 +56,7 @@ export function createPinch(config) {
         prev.point.x += a * (rawPoint.x - prev.point.x);
         prev.point.y += a * (rawPoint.y - prev.point.y);
         prev.indexTip = { ...indexTip };
+        prev.pose = pose;
         prev.ratio = ratio;
         prev.lastSeenMs = nowMs;
       }
@@ -72,15 +79,32 @@ export function createPinch(config) {
         justEnded: wasPinching && !nextPinching,
         point: { x: prev.point.x, y: prev.point.y },
         indexTip: { x: prev.indexTip.x, y: prev.indexTip.y },
+        pose: prev.pose,
         ratio,
+        lastSeenMs: prev.lastSeenMs,
+        held: false,
         visible: true,
       });
     }
 
-    // Forget hands missing longer than holdMs; emit a single pinch-end event if they vanished while pinching.
+    // Hold last pose, ring, and pinch state for holdMs; emit justEnded if a pinching hand expires.
     for (const [id, prev] of states) {
       if (seenIds.has(id)) continue;
-      if (nowMs - prev.lastSeenMs > config.holdMs) {
+      if (nowMs - prev.lastSeenMs <= config.holdMs) {
+        out.push({
+          id,
+          pinching: prev.pinching,
+          justStarted: false,
+          justEnded: false,
+          point: { x: prev.point.x, y: prev.point.y },
+          indexTip: { x: prev.indexTip.x, y: prev.indexTip.y },
+          pose: prev.pose,
+          ratio: prev.ratio,
+          lastSeenMs: prev.lastSeenMs,
+          held: true,
+          visible: true,
+        });
+      } else {
         if (prev.pinching) {
           out.push({
             id,
@@ -89,7 +113,10 @@ export function createPinch(config) {
             justEnded: true,
             point: { x: prev.point.x, y: prev.point.y },
             indexTip: { x: prev.indexTip.x, y: prev.indexTip.y },
+            pose: prev.pose,
             ratio: prev.ratio,
+            lastSeenMs: prev.lastSeenMs,
+            held: false,
             visible: false,
           });
         }
