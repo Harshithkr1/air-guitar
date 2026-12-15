@@ -62,6 +62,38 @@ detectCanvas.width = 640;
 detectCanvas.height = 360;
 const detectCtx = detectCanvas.getContext('2d');
 
+// Dark rooms make hand tracking worse (the left hand most). Detection runs on a brightened copy of the frame.
+// The brightness amount is measured from a tiny 32x18 copy of the video every 20 detection frames and eased.
+const boostCanvas = document.createElement('canvas');
+const boostCtx = boostCanvas.getContext('2d');
+const lumaCanvas = document.createElement('canvas');
+lumaCanvas.width = 32;
+lumaCanvas.height = 18;
+const lumaCtx = lumaCanvas.getContext('2d', { willReadFrequently: true });
+let boostFactor = 1;
+let boostFrames = 0;
+
+function updateBoostFactor() {
+  try {
+    lumaCtx.drawImage(video, 0, 0, 32, 18);
+    const px = lumaCtx.getImageData(0, 0, 32, 18).data;
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    }
+    const mean = sum / (px.length / 4);
+    const wanted = Math.max(1, Math.min(2.2, 120 / Math.max(mean, 1)));
+    boostFactor += 0.3 * (wanted - boostFactor);
+  } catch {
+    boostFactor = 1;
+  }
+}
+
+function boostFilter() {
+  return boostFactor < 1.05 ? 'none' : `brightness(${boostFactor.toFixed(2)}) contrast(1.15)`;
+}
+window.__detectBoost = () => ({ on: CONFIG.detectBoost, factor: Number(boostFactor.toFixed(2)) });
+
 // Offscreen composite canvas combining mirrored video, fxCanvas, and hudCanvas for MediaRecorder.
 const recCanvas = document.createElement('canvas');
 const recCtx = recCanvas.getContext('2d');
@@ -987,6 +1019,9 @@ window.addEventListener('keydown', (e) => {
     } catch {
       // Ignore storage errors.
     }
+  } else if (e.key === 'l' || e.key === 'L') {
+    CONFIG.detectBoost = !CONFIG.detectBoost;
+    console.log('[boost]', CONFIG.detectBoost ? 'on' : 'off');
   } else if (e.key === 'g' || e.key === 'G') {
     CONFIG.glowMode = CONFIG.glowMode === 'lime' ? 'spectrum' : 'lime';
   } else if (e.key === 'b' || e.key === 'B') {
@@ -1803,9 +1838,23 @@ function drawFrame() {
   if (landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
     let detectSource = video;
+    if (CONFIG.detectBoost) {
+      boostFrames += 1;
+      if (boostFrames % 20 === 1) updateBoostFactor();
+    }
+    const boostOn = CONFIG.detectBoost && boostFactor >= 1.05;
     if (CONFIG.downscaleDetection) {
+      detectCtx.filter = boostOn ? boostFilter() : 'none';
       detectCtx.drawImage(video, 0, 0, detectCanvas.width, detectCanvas.height);
       detectSource = detectCanvas;
+    } else if (boostOn) {
+      if (boostCanvas.width !== video.videoWidth || boostCanvas.height !== video.videoHeight) {
+        boostCanvas.width = video.videoWidth;
+        boostCanvas.height = video.videoHeight;
+      }
+      boostCtx.filter = boostFilter();
+      boostCtx.drawImage(video, 0, 0);
+      detectSource = boostCanvas;
     }
     frameDetectStartMs = performance.now();
     const result = landmarker.detectForVideo(detectSource, now);

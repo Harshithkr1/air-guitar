@@ -43,7 +43,9 @@ export const CONFIG = {
   // Maximum hands tracked simultaneously by MediaPipe.
   numHands: 2,
   // Minimum detection, presence, and tracking confidence for MediaPipe HandLandmarker.
-  handConfidence: 0.35,
+  handConfidence: 0.3,
+  // Brighten dark camera frames before hand detection (auto amount, off in bright rooms). Toggle with key L.
+  detectBoost: true,
   // Distinct neon palettes for Player A (cyan) and Player B (pink/amber).
   playerAHues: [180, 190, 200, 175, 195],
   playerBHues: [325, 340, 35, 45, 315],
