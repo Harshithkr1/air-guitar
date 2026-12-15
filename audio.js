@@ -1,16 +1,68 @@
 // Default E minor open-ish tuning in Hz (A4 = 440 equal temperament): E3, G3, B3, E4, G4.
 import { CONFIG } from './config.js';
 import { INSTRUMENTS, renderNote } from './instruments.js';
+import { renderStroke, BOLS, RECIPES, THEKAS } from './tabla.js';
 
 export const E_MINOR_TUNING = [164.81, 196.0, 246.94, 329.63, 392.0];
+export const TABLA_TONICS = [
+  { name: 'B3', freq: 246.94 },
+  { name: 'C4', freq: 261.63 },
+  { name: 'C#4', freq: 277.18 },
+  { name: 'D4', freq: 293.66 },
+  { name: 'D#4', freq: 311.13 },
+  { name: 'E4', freq: 329.63 },
+  { name: 'F4', freq: 349.23 },
+  { name: 'F#4', freq: 369.99 },
+  { name: 'G4', freq: 392.00 },
+  { name: 'G#4', freq: 415.30 },
+];
 
 const VOICE_STOP_DELAY_S = 0.1;
 const VOICE_FADE_TAU_S = 0.02;
 const MAX_CACHE_ENTRIES = 120;
 const PRELOAD_SLICE_SIZE = 3;
+const TABLA_SLICE_SIZE = 2;
 
 const INST_BY_ID = new Map(INSTRUMENTS.map((inst) => [inst.id, inst]));
 const VOICES_STORAGE_KEY = 'airguitar.voices';
+const TABLA_TONIC_STORAGE_KEY = 'airguitar.tabla.tonic';
+
+function validateTablaTonic(candidate) {
+  const num = Number(candidate);
+  const match = TABLA_TONICS.find((t) => Math.abs(t.freq - num) < 0.01);
+  return match ? match.freq : null;
+}
+
+function loadSavedTablaTonic() {
+  try {
+    const saved = window.localStorage.getItem(TABLA_TONIC_STORAGE_KEY);
+    const valid = validateTablaTonic(saved);
+    if (valid !== null) return valid;
+  } catch {
+    // Ignore storage access failures.
+  }
+  return validateTablaTonic(CONFIG.tabla?.tonic) ?? 329.63;
+}
+
+if (typeof window !== 'undefined') {
+  CONFIG.tabla = { ...(CONFIG.tabla || {}), tonic: loadSavedTablaTonic() };
+}
+
+export function scheduleBeats(name, startTime, bpm, count, startBeat = 0) {
+  const theka = THEKAS[name];
+  if (!theka || !Number.isFinite(bpm) || bpm <= 0 || !Number.isFinite(count) || count <= 0) {
+    return [];
+  }
+  const step = 60 / bpm;
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    out.push({
+      time: startTime + i * step,
+      bol: theka.bols[(startBeat + i) % theka.beats],
+    });
+  }
+  return out;
+}
 
 function makeCrunchCurve() {
   const n = 2049;
@@ -55,6 +107,11 @@ export function createAudio(ctx) {
 
   // Cache rendered { buffer: AudioBuffer, rate } keyed by `${inst.id}|${freq.toFixed(2)}`, capped at 120 entries.
   const cache = new Map();
+  // Cache rendered tabla AudioBuffers keyed by `${stroke}|${tonic.toFixed(2)}|${ctx.sampleRate}`.
+  const tablaCache = new Map();
+  let tablaTonic = validateTablaTonic(CONFIG.tabla?.tonic) ?? 329.63;
+  let tablaQueue = [];
+  let tablaTimer = null;
   // Active voices keyed by `${playerId}:${stringIndex}` or `free:${voiceKey}` so voices never collide.
   const activeVoices = new Map();
   const vibratoNodes = new Set();
@@ -314,6 +371,215 @@ export function createAudio(ctx) {
     source.start(now);
   }
 
+  function tablaKey(name, tonic) {
+    return `${name}|${tonic.toFixed(2)}|${ctx.sampleRate}`;
+  }
+
+  function getStrokeBuffer(name, tonic = tablaTonic) {
+    if (!RECIPES[name]) return null;
+    const key = tablaKey(name, tonic);
+    const existing = tablaCache.get(key);
+    if (existing) return existing;
+
+    const samples = renderStroke(name, tonic, ctx.sampleRate);
+    const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+    buffer.copyToChannel(samples, 0);
+    tablaCache.set(key, buffer);
+    return buffer;
+  }
+
+  function drainTablaQueue() {
+    tablaTimer = null;
+    let count = 0;
+    while (tablaQueue.length > 0 && count < TABLA_SLICE_SIZE) {
+      const { name, tonic } = tablaQueue.shift();
+      getStrokeBuffer(name, tonic);
+      count += 1;
+    }
+    if (tablaQueue.length > 0) {
+      tablaTimer = window.setTimeout(drainTablaQueue, 0);
+    }
+  }
+
+  function preRenderTablaTonic(tonic) {
+    if (tablaTimer !== null) {
+      window.clearTimeout(tablaTimer);
+      tablaTimer = null;
+    }
+    tablaQueue = [];
+    for (const name of Object.keys(RECIPES)) {
+      if (!tablaCache.has(tablaKey(name, tonic))) {
+        tablaQueue.push({ name, tonic });
+      }
+    }
+    if (tablaQueue.length > 0) {
+      tablaTimer = window.setTimeout(drainTablaQueue, 0);
+    }
+  }
+
+  function playStroke(name, velocity = 0.85, when = 0, gainMul = 1) {
+    const buffer = getStrokeBuffer(name, tablaTonic);
+    if (!buffer) return null;
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = 1;
+
+    const v = Math.max(0, Math.min(1, Number.isFinite(velocity) ? velocity : 0.85));
+    const voiceGain = ctx.createGain();
+    const gainAt = when > 0 ? when : ctx.currentTime;
+    voiceGain.gain.setValueAtTime((0.25 + 0.75 * v) * gainMul, gainAt);
+
+    source.connect(voiceGain);
+    voiceGain.connect(masterGain);
+    source.start(when);
+    return source;
+  }
+
+  function playBol(bol, velocity = 0.85, when = 0, gainMul = 1) {
+    const strokes = BOLS[bol];
+    if (!strokes) return [];
+    const perStrokeMul = strokes.length === 2 ? gainMul * 0.7 : gainMul;
+    const sources = [];
+    for (const strokeName of strokes) {
+      const src = playStroke(strokeName, velocity, when, perStrokeMul);
+      if (src) sources.push(src);
+    }
+    return sources;
+  }
+
+  function bendStroke(source, semitones) {
+    if (!source) return;
+    try {
+      source.playbackRate.setTargetAtTime(2 ** (semitones / 12), ctx.currentTime, 0.03);
+    } catch {
+      // Ignore if the source has already ended.
+    }
+  }
+
+  function releaseStroke(source) {
+    if (!source) return;
+    try {
+      source.playbackRate.setTargetAtTime(1, ctx.currentTime, 0.08);
+    } catch {
+      // Ignore if the source has already ended.
+    }
+  }
+
+  function setTablaTonic(freq) {
+    const valid = validateTablaTonic(freq);
+    if (valid === null) return tablaTonic;
+    tablaTonic = valid;
+    CONFIG.tabla = { ...(CONFIG.tabla || {}), tonic: valid };
+    try {
+      window.localStorage.setItem(TABLA_TONIC_STORAGE_KEY, String(valid));
+    } catch {
+      // Ignore storage errors.
+    }
+    preRenderTablaTonic(valid);
+    return tablaTonic;
+  }
+
+  function getTablaTonic() {
+    return tablaTonic;
+  }
+
+  function createTheka() {
+    let playing = false;
+    let currentName = 'teental';
+    let currentBpm = 80;
+    let beat = 0;
+    let nextTime = 0;
+    let timerId = null;
+    let rafId = null;
+    const queue = [];
+    const beatCallbacks = new Set();
+
+    function pumpBeats() {
+      if (!playing) {
+        rafId = null;
+        return;
+      }
+      const now = ctx.currentTime;
+      while (queue.length > 0 && queue[0].time <= now) {
+        const item = queue.shift();
+        for (const cb of beatCallbacks) {
+          cb(item.beat, item.time);
+        }
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(pumpBeats);
+      }
+    }
+
+    function tick() {
+      if (!playing) return;
+      const theka = THEKAS[currentName];
+      if (!theka) return;
+      const horizon = ctx.currentTime + 0.12;
+      while (nextTime < horizon) {
+        const [scheduled] = scheduleBeats(currentName, nextTime, currentBpm, 1, beat);
+        if (!scheduled) break;
+        playBol(scheduled.bol, 0.8, scheduled.time, beat === 0 ? 1 : 0.85);
+        queue.push({ time: scheduled.time, beat });
+        nextTime += 60 / currentBpm;
+        beat = (beat + 1) % theka.beats;
+      }
+    }
+
+    function stop() {
+      playing = false;
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      queue.length = 0;
+    }
+
+    function start(name, bpm = 80) {
+      if (!THEKAS[name]) return;
+      stop();
+      currentName = name;
+      currentBpm = Math.max(50, Math.min(160, Number(bpm) || 80));
+      beat = 0;
+      nextTime = ctx.currentTime + 0.1;
+      playing = true;
+      tick();
+      timerId = window.setInterval(tick, 25);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(pumpBeats);
+      }
+    }
+
+    function setBpm(bpm) {
+      const n = Number(bpm);
+      if (!Number.isFinite(n)) return;
+      currentBpm = Math.max(50, Math.min(160, n));
+    }
+
+    function onBeat(callback) {
+      if (typeof callback === 'function') {
+        beatCallbacks.add(callback);
+      }
+    }
+
+    return {
+      start,
+      stop,
+      setBpm,
+      isPlaying: () => playing,
+      onBeat,
+      _queue: queue,
+      _tick: tick,
+    };
+  }
+
+  preRenderTablaTonic(tablaTonic);
+
   return {
     preload,
     preloadSplitVoices,
@@ -324,6 +590,13 @@ export function createAudio(ctx) {
     createPlayer,
     pluckFreq,
     playFrequency,
+    playStroke,
+    playBol,
+    bendStroke,
+    releaseStroke,
+    setTablaTonic,
+    getTablaTonic,
+    createTheka,
     muteAllVoices,
     fadeOutAll,
     setAllVibrato,

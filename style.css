@@ -234,8 +234,20 @@ button:disabled {
   gap: 0.65rem;
 }
 
-#drumBar[hidden] {
+#drumBar[hidden],
+#instBar[hidden],
+#splitBtn[hidden],
+#tablaModeBar[hidden] {
   display: none;
+}
+
+#tablaModeBar {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 #instBar,
@@ -295,6 +307,177 @@ button:disabled {
   font-size: 11px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
+}
+
+#tablaPanel {
+  width: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.55rem 0.75rem;
+  padding: 0.65rem 0.9rem;
+  background: rgba(8, 8, 8, 0.72);
+  border: 1px solid var(--hair);
+}
+
+#tablaPanel[hidden] {
+  display: none;
+}
+
+#tablaBols {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+  max-width: 100%;
+}
+
+#tablaBols button {
+  padding: 0.5rem 0.95rem;
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+}
+
+.tabla-tonic-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  color: var(--mute);
+}
+
+.tabla-tonic-wrap select {
+  max-width: 100%;
+  background: rgba(10, 10, 10, 0.85);
+  color: var(--ink);
+  border: 1px solid var(--hair2);
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.tabla-tonic-wrap select:focus-visible {
+  outline: none;
+  border-color: var(--lime);
+  color: var(--lime);
+}
+
+#thekaControls {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.65rem 0.9rem;
+  background: rgba(8, 8, 8, 0.72);
+  border: 1px solid var(--hair);
+}
+
+.theka-row {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.theka-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.75rem 0.35rem 0.95rem;
+  border: 1px solid var(--hair2);
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.6);
+  color: var(--mute);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+}
+
+.theka-field select {
+  background: transparent;
+  color: var(--ink);
+  border: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.theka-field select option {
+  background: #0a0a0a;
+  color: var(--ink);
+}
+
+.theka-field select:focus-visible {
+  outline: none;
+  color: var(--lime);
+}
+
+#thekaBpmVal {
+  color: var(--ink);
+}
+
+#thekaBpmRange {
+  width: 88px;
+  accent-color: var(--lime);
+  cursor: pointer;
+}
+
+.theka-beats {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+.theka-beat {
+  min-width: 44px;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--hair);
+  background: rgba(10, 10, 10, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  color: var(--ink);
+}
+
+.theka-beat.sam {
+  border-width: 2px;
+  border-color: var(--hair2);
+}
+
+.theka-beat.active {
+  border-color: var(--lime);
+  color: var(--lime);
+  background: rgba(214, 240, 74, 0.14);
+  box-shadow: 0 0 12px var(--lime-soft);
+}
+
+.theka-bol {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.theka-num {
+  font-size: 9px;
+  color: var(--mute);
+}
+
+.theka-beat.active .theka-num {
+  color: var(--lime);
 }
 
 .bpm-control {

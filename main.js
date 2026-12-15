@@ -2,7 +2,8 @@ import { CONFIG } from './config.js';
 import { createHandTracker, assignPlayers, drawSkeleton } from './hands.js';
 import { createStringWeb, drawStrings } from './strings.js';
 import { createStrumDetector } from './strum.js';
-import { createAudio } from './audio.js';
+import { createAudio, TABLA_TONICS, scheduleBeats } from './audio.js';
+import { RECIPES, renderStroke, dayanStroke, bayanStroke, BOLS, THEKAS } from './tabla.js';
 import { INSTRUMENTS, renderNote } from './instruments.js';
 import { createDrums } from './drums.js';
 import { createFx } from './fx.js';
@@ -10,7 +11,7 @@ import { createNetJam } from './net.js';
 import { createPinch } from './pinch.js';
 import { createFreeStrings, drawFreeStrings } from './freeStrings.js';
 import { pitchForLength, noteName, ALL_FREE_FREQS } from './pitch.js';
-import { CHORDS, PENTATONIC_WINDOWS, ALL_PRELOAD_FREQS, createChordSelector } from './chords.js';
+import { CHORDS, PENTATONIC_WINDOWS, ALL_CHORD_FREQS, ALL_PRELOAD_FREQS, createChordSelector } from './chords.js';
 
 const stage = document.querySelector('.stage');
 const video = document.getElementById('cam');
@@ -29,6 +30,17 @@ const jamBtn = document.getElementById('jamBtn');
 const instBar = document.getElementById('instBar');
 const splitBtn = document.getElementById('splitBtn');
 const splitPanel = document.getElementById('splitPanel');
+const tablaModeBar = document.getElementById('tablaModeBar');
+const tablaModeTonic = document.getElementById('tablaModeTonic');
+const tablaBtn = document.getElementById('tablaBtn');
+const tablaPanel = document.getElementById('tablaPanel');
+const tablaBols = document.getElementById('tablaBols');
+const tablaTonicSelect = document.getElementById('tablaTonicSelect');
+const thekaSelect = document.getElementById('thekaSelect');
+const thekaBpmRange = document.getElementById('thekaBpmRange');
+const thekaBpmVal = document.getElementById('thekaBpmVal');
+const thekaBtn = document.getElementById('thekaBtn');
+const thekaBeats = document.getElementById('thekaBeats');
 const jamPanel = document.getElementById('jamPanel');
 const offerBtn = document.getElementById('offerBtn');
 const acceptOfferBtn = document.getElementById('acceptOfferBtn');
@@ -113,8 +125,25 @@ const INTRO_DURATION_MS = 15000;
 const INSTRUMENT_STORAGE_KEY = 'airguitar.instrument';
 const VOICES_STORAGE_KEY = 'airguitar.voices';
 const SKELETON_STORAGE_KEY = 'airguitar.skeleton';
+const MODE_STORAGE_KEY = 'airguitar.mode';
+const THEKA_STORAGE_KEY = 'airguitar.theka';
 const SKELETON_STYLES = ['off', 'demo', 'mono'];
+const VALID_MODES = ['free', 'hands', 'tabla'];
 const SHORT_BY_ID = new Map(INSTRUMENTS.map((inst) => [inst.id, inst.short]));
+
+function loadSavedMode() {
+  try {
+    const saved = window.localStorage.getItem(MODE_STORAGE_KEY);
+    if (VALID_MODES.includes(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return CONFIG.mode;
+}
+
+CONFIG.mode = loadSavedMode();
 
 function loadSavedSkeleton() {
   try {
@@ -224,6 +253,10 @@ function syncSplitUi(force = false) {
   } catch {
     return;
   }
+  if (CONFIG.mode === 'tabla') {
+    splitPanel.hidden = true;
+    return;
+  }
   splitBtn.setAttribute('aria-pressed', String(CONFIG.split));
   splitPanel.hidden = !CONFIG.split;
   if (!CONFIG.split) {
@@ -293,10 +326,182 @@ function toggleSplitVoices() {
   if (CONFIG.split && audio) {
     audio.preloadSplitVoices(getPreloadFreqsForMode());
   }
-  syncSplitUi(true);
+  syncModeUi();
+syncSplitUi(true);
 }
 
 splitBtn.addEventListener('click', toggleSplitVoices);
+
+const TABLA_TEST_BOLS = ['na', 'tin', 'tun', 'ti', 're', 'ge', 'ke', 'dha', 'dhin'];
+for (const bol of TABLA_TEST_BOLS) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = bol;
+  btn.addEventListener('click', async () => {
+    if (!audio || !audioCtx) return;
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
+    audio.playBol(bol, 0.85);
+  });
+  tablaBols.appendChild(btn);
+}
+
+for (const item of TABLA_TONICS) {
+  const label = `${item.name} · ${Math.round(item.freq)} Hz`;
+  const opt1 = document.createElement('option');
+  opt1.value = String(item.freq);
+  opt1.textContent = label;
+  tablaTonicSelect.appendChild(opt1);
+
+  const opt2 = document.createElement('option');
+  opt2.value = String(item.freq);
+  opt2.textContent = label;
+  tablaModeTonic.appendChild(opt2);
+}
+
+function syncTablaTonicSelects(freq) {
+  const val = String(freq);
+  tablaTonicSelect.value = val;
+  tablaModeTonic.value = val;
+}
+
+function saveTablaTonicFallback(freq) {
+  const match = TABLA_TONICS.find((t) => Math.abs(t.freq - freq) < 0.01);
+  if (!match) return CONFIG.tabla?.tonic ?? 329.63;
+  CONFIG.tabla = { ...(CONFIG.tabla || {}), tonic: match.freq };
+  try {
+    window.localStorage.setItem('airguitar.tabla.tonic', String(match.freq));
+  } catch {
+    // Ignore storage errors.
+  }
+  return match.freq;
+}
+
+syncTablaTonicSelects(CONFIG.tabla?.tonic ?? 329.63);
+
+tablaTonicSelect.addEventListener('change', () => {
+  if (!audio) {
+    syncTablaTonicSelects(CONFIG.tabla?.tonic ?? 329.63);
+    return;
+  }
+  const applied = audio.setTablaTonic(Number(tablaTonicSelect.value));
+  syncTablaTonicSelects(applied);
+});
+
+tablaModeTonic.addEventListener('change', () => {
+  const val = Number(tablaModeTonic.value);
+  const applied = audio ? audio.setTablaTonic(val) : saveTablaTonicFallback(val);
+  syncTablaTonicSelects(applied);
+});
+
+tablaBtn.addEventListener('click', () => {
+  tablaPanel.hidden = !tablaPanel.hidden;
+  tablaBtn.setAttribute('aria-pressed', String(!tablaPanel.hidden));
+});
+
+function loadSavedTheka() {
+  try {
+    const raw = window.localStorage.getItem(THEKA_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const name = THEKAS[parsed?.name] ? parsed.name : 'teental';
+      const num = Math.round(Number(parsed?.bpm));
+      const bpm = Number.isFinite(num) && num >= 50 && num <= 160 ? num : 80;
+      return { name, bpm };
+    }
+  } catch {
+    // Ignore storage/parse errors.
+  }
+  return { name: 'teental', bpm: 80 };
+}
+
+function saveThekaSettings(state) {
+  try {
+    window.localStorage.setItem(THEKA_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+const thekaState = loadSavedTheka();
+let thekaBeatBoxes = [];
+let thekaActiveBeat = -1;
+let theka = null;
+let startPressed = false;
+
+function highlightThekaBeat(index) {
+  thekaActiveBeat = index;
+  for (let i = 0; i < thekaBeatBoxes.length; i += 1) {
+    thekaBeatBoxes[i].classList.toggle('active', i === index);
+  }
+}
+
+function renderThekaBeats() {
+  const def = THEKAS[thekaState.name] ?? THEKAS.teental;
+  const boxes = def.bols.map((bol, idx) => {
+    const box = document.createElement('div');
+    box.className = idx === 0 ? 'theka-beat sam' : 'theka-beat';
+    const bolSpan = document.createElement('span');
+    bolSpan.className = 'theka-bol';
+    bolSpan.textContent = bol.toUpperCase();
+    const numSpan = document.createElement('span');
+    numSpan.className = 'theka-num';
+    numSpan.textContent = String(idx + 1);
+    box.append(bolSpan, numSpan);
+    return box;
+  });
+  thekaBeatBoxes = boxes;
+  thekaBeats.replaceChildren(...boxes);
+  highlightThekaBeat(-1);
+}
+
+function syncThekaControls() {
+  thekaSelect.value = thekaState.name;
+  thekaBpmRange.value = String(thekaState.bpm);
+  thekaBpmVal.textContent = String(thekaState.bpm);
+  thekaBtn.setAttribute('aria-pressed', String(Boolean(theka?.isPlaying())));
+}
+
+async function toggleThekaLoop() {
+  if (!startPressed || !theka || !audioCtx) return;
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+  }
+  if (theka.isPlaying()) {
+    theka.stop();
+    highlightThekaBeat(-1);
+  } else {
+    theka.start(thekaState.name, thekaState.bpm);
+  }
+  syncThekaControls();
+}
+
+thekaSelect.addEventListener('change', () => {
+  if (!THEKAS[thekaSelect.value]) return;
+  thekaState.name = thekaSelect.value;
+  saveThekaSettings(thekaState);
+  renderThekaBeats();
+  if (theka?.isPlaying()) {
+    theka.start(thekaState.name, thekaState.bpm);
+    syncThekaControls();
+  }
+});
+
+thekaBpmRange.addEventListener('input', () => {
+  const num = Math.round(Number(thekaBpmRange.value));
+  thekaState.bpm = Number.isFinite(num) ? Math.max(50, Math.min(160, num)) : 80;
+  thekaBpmVal.textContent = String(thekaState.bpm);
+  saveThekaSettings(thekaState);
+  if (theka?.isPlaying()) {
+    theka.setBpm(thekaState.bpm);
+  }
+});
+
+thekaBtn.addEventListener('click', toggleThekaLoop);
+
+renderThekaBeats();
+syncThekaControls();
 
 window.__instrumentTest = () => {
   let sr = audioCtx?.sampleRate;
@@ -373,6 +578,45 @@ window.__instrumentTest = () => {
   return rows;
 };
 
+window.__thekaTest = () => {
+  const rows = [];
+  for (const [name, def] of Object.entries(THEKAS)) {
+    const list = scheduleBeats(name, 10, 120, 2 * def.beats);
+    const countOk = list.length === 2 * def.beats;
+    let spacingOk = list.length > 0 && Math.abs(list[0].time - 10) <= 0.000001;
+    for (let i = 1; i < list.length; i += 1) {
+      if (Math.abs((list[i].time - list[i - 1].time) - 0.5) > 0.000001) {
+        spacingOk = false;
+      }
+    }
+    let repeatOk = list.length >= 2 * def.beats;
+    for (let i = 0; i < def.beats && repeatOk; i += 1) {
+      if (list[i].bol !== list[i + def.beats].bol) {
+        repeatOk = false;
+      }
+    }
+    const bolsValid = list.every((item) => Boolean(BOLS[item.bol]));
+
+    rows.push({ check: `${name}:count`, detail: `${list.length}/${2 * def.beats}`, status: countOk ? 'ok' : 'FAIL' });
+    rows.push({ check: `${name}:spacing`, detail: '0.5s step', status: spacingOk ? 'ok' : 'FAIL' });
+    rows.push({ check: `${name}:repeat`, detail: `cycle ${def.beats}`, status: repeatOk ? 'ok' : 'FAIL' });
+    rows.push({ check: `${name}:bolsInBOLS`, detail: `${list.length} bols`, status: bolsValid ? 'ok' : 'FAIL' });
+  }
+
+  const expectedTeental = 'dha dhin dhin dha dha dhin dhin dha dha tin tin ta ta dhin dhin dha'.split(' ');
+  const teentalMatch =
+    THEKAS.teental.bols.length === expectedTeental.length &&
+    THEKAS.teental.bols.every((b, i) => b === expectedTeental[i]);
+  rows.push({
+    check: 'teental:exactBols',
+    detail: `${THEKAS.teental.bols.length} bols`,
+    status: teentalMatch ? 'ok' : 'FAIL',
+  });
+
+  console.table(rows);
+  return rows;
+};
+
 window.__pinchTest = () => {
   const makeFakeHand = (cx, cy, gapPx) => {
     const hand = Array.from({ length: 21 }, (_, idx) => ({
@@ -414,6 +658,158 @@ window.__pinchTest = () => {
   return results;
 };
 
+window.__tablaTest = () => {
+  let sr = audioCtx?.sampleRate;
+  let tempCtx = null;
+  if (!sr) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    tempCtx = new AudioCtx();
+    sr = tempCtx.sampleRate;
+  }
+
+  const tonic = 329.63;
+  const TWO_PI = Math.PI * 2;
+  const goertzelStrength = (samples, f, startSec, endSec) => {
+    const n0 = Math.floor(startSec * sr);
+    const n1 = Math.min(samples.length, Math.floor(endSec * sr));
+    const w = (TWO_PI * f) / sr;
+    let re = 0;
+    let im = 0;
+    for (let n = n0; n < n1; n += 1) {
+      const x = samples[n];
+      re += x * Math.cos(w * n);
+      im += x * Math.sin(w * n);
+    }
+    return Math.hypot(re, im);
+  };
+  const rmsRange = (samples, startSec, endSec) => {
+    const n0 = Math.floor(startSec * sr);
+    const n1 = Math.min(samples.length, Math.floor(endSec * sr));
+    let sum = 0;
+    for (let n = n0; n < n1; n += 1) {
+      sum += samples[n] * samples[n];
+    }
+    return Math.sqrt(sum / Math.max(1, n1 - n0));
+  };
+
+  const rendered = {};
+  const rows = [];
+  for (const name of Object.keys(RECIPES)) {
+    const samples = renderStroke(name, tonic, sr);
+    rendered[name] = samples;
+    let finite = true;
+    let peak = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const v = samples[i];
+      if (!Number.isFinite(v)) finite = false;
+      const av = Math.abs(v);
+      if (av > peak) peak = av;
+    }
+    const last = samples[samples.length - 1];
+    const ok = finite && last === 0 && peak <= 0.9 + 0.000001;
+    rows.push({
+      check: `${name}:envelope`,
+      detail: `peak=${peak.toFixed(4)} last=${last}`,
+      status: ok ? 'ok' : 'FAIL',
+    });
+  }
+
+  const dayanPartials = (samples) =>
+    [1, 2, 3, 4, 5].map((k) => ({
+      k,
+      strength: goertzelStrength(samples, tonic * k, 0, 0.15),
+    }));
+
+  const naRanked = dayanPartials(rendered.na).sort((a, b) => b.strength - a.strength);
+  rows.push({
+    check: 'na:partial2',
+    detail: `top=${naRanked[0].k}`,
+    status: naRanked[0].k === 2 ? 'ok' : 'FAIL',
+  });
+
+  const tunRanked = dayanPartials(rendered.tun).sort((a, b) => b.strength - a.strength);
+  rows.push({
+    check: 'tun:partial1',
+    detail: `top=${tunRanked[0].k}`,
+    status: tunRanked[0].k === 1 ? 'ok' : 'FAIL',
+  });
+
+  const tinRanked = dayanPartials(rendered.tin).sort((a, b) => b.strength - a.strength);
+  const tinTopTwo = [tinRanked[0].k, tinRanked[1].k];
+  rows.push({
+    check: 'tin:partials1&2',
+    detail: `top2=${tinTopTwo.join(',')}`,
+    status: tinTopTwo.includes(1) && tinTopTwo.includes(2) ? 'ok' : 'FAIL',
+  });
+
+  const tiEarly = rmsRange(rendered.ti, 0, 0.05);
+  const tiLate = rmsRange(rendered.ti, 0.17, 0.22);
+  rows.push({
+    check: 'ti:dryStop',
+    detail: `ratio=${(tiLate / (tiEarly || 1)).toFixed(4)}`,
+    status: tiLate < 0.02 * tiEarly ? 'ok' : 'FAIL',
+  });
+
+  let bestGeF = 0;
+  let bestGeMag = -Infinity;
+  for (let i = 0; i <= 500; i += 1) {
+    const f = 60 + i * 0.1;
+    const mag = goertzelStrength(rendered.ge, f, 0.25, 0.8);
+    if (mag > bestGeMag) {
+      bestGeMag = mag;
+      bestGeF = f;
+    }
+  }
+  rows.push({
+    check: 'ge:pitch',
+    detail: `peak=${bestGeF.toFixed(1)}Hz (target ${(tonic / 4).toFixed(2)}Hz)`,
+    status: Math.abs(bestGeF - tonic / 4) <= 1 ? 'ok' : 'FAIL',
+  });
+
+  if (tempCtx) tempCtx.close();
+  console.table(rows);
+  return rows;
+};
+
+window.__thekaTest = () => {
+  const rows = [];
+  for (const [name, def] of Object.entries(THEKAS)) {
+    const list = scheduleBeats(name, 10, 120, 2 * def.beats);
+    const countOk = list.length === 2 * def.beats;
+    let spacingOk = list.length > 0 && Math.abs(list[0].time - 10) <= 0.000001;
+    for (let i = 1; i < list.length; i += 1) {
+      if (Math.abs((list[i].time - list[i - 1].time) - 0.5) > 0.000001) {
+        spacingOk = false;
+      }
+    }
+    let repeatOk = list.length >= 2 * def.beats;
+    for (let i = 0; i < def.beats && repeatOk; i += 1) {
+      if (list[i].bol !== list[i + def.beats].bol) {
+        repeatOk = false;
+      }
+    }
+    const bolsValid = list.every((item) => Boolean(BOLS[item.bol]));
+
+    rows.push({ check: `${name}:count`, detail: `${list.length}/${2 * def.beats}`, status: countOk ? 'ok' : 'FAIL' });
+    rows.push({ check: `${name}:spacing`, detail: '0.5s step', status: spacingOk ? 'ok' : 'FAIL' });
+    rows.push({ check: `${name}:repeat`, detail: `cycle ${def.beats}`, status: repeatOk ? 'ok' : 'FAIL' });
+    rows.push({ check: `${name}:bolsInBOLS`, detail: `${list.length} bols`, status: bolsValid ? 'ok' : 'FAIL' });
+  }
+
+  const expectedTeental = 'dha dhin dhin dha dha dhin dhin dha dha tin tin ta ta dhin dhin dha'.split(' ');
+  const teentalMatch =
+    THEKAS.teental.bols.length === expectedTeental.length &&
+    THEKAS.teental.bols.every((b, i) => b === expectedTeental[i]);
+  rows.push({
+    check: 'teental:exactBols',
+    detail: `${THEKAS.teental.bols.length} bols`,
+    status: teentalMatch ? 'ok' : 'FAIL',
+  });
+
+  console.table(rows);
+  return rows;
+};
+
 function createPlayerState(id, label, accentHex, stringColor, fxHues) {
   return {
     id,
@@ -447,7 +843,10 @@ const pinch = createPinch(CONFIG);
 const freeStrings = createFreeStrings(CONFIG);
 const freeStrum = createStrumDetector(CONFIG);
 const freeFx = createFx();
+const tablaFx = createFx();
 const freeTipSmooth = new Map();
+const tablaHands = new Map();
+const tablaRings = [];
 const pluckLatencies = [];
 const detectToSoundLatencies = [];
 
@@ -491,6 +890,14 @@ let freeSmoothSpeed = 0;
 let freeVibratoCents = 0;
 let remoteHitCount = 0;
 let netRttMs = null;
+let tablaTiReFlip = false;
+let tablaLastCentreMs = 0;
+let tablaLastDayan = { stroke: '', ms: -Infinity };
+let tablaLastBayan = { stroke: '', ms: -Infinity };
+let tablaHudLabel = '';
+let tablaHudLabelUntil = 0;
+let tablaActiveMeend = null;
+let tablaPointer = null; // { id, x, y }
 
 // 1-second rolling counters so HUD readouts stay readable instead of jittering every frame.
 let fpsWindowStart = 0;
@@ -513,14 +920,45 @@ function syncTwoPlayerButton() {
   }
 }
 
+function syncModeUi() {
+  const isTabla = CONFIG.mode === 'tabla';
+  instBar.hidden = isTabla;
+  splitBtn.hidden = isTabla;
+  if (isTabla) {
+    splitPanel.hidden = true;
+    syncGuideCard(false, false);
+  }
+  tablaModeBar.hidden = !isTabla;
+  if (isTabla && !loopStarted) {
+    loopStarted = true;
+    requestAnimationFrame(drawFrame);
+  }
+}
+
+function resetTablaSession() {
+  if (tablaActiveMeend) {
+    audio?.releaseStroke(tablaActiveMeend.source);
+    tablaActiveMeend = null;
+  }
+  tablaHands.clear();
+  tablaPointer = null;
+}
+
 function switchMode() {
-  CONFIG.mode = CONFIG.mode === 'free' ? 'hands' : 'free';
+  const nextIndex = (VALID_MODES.indexOf(CONFIG.mode) + 1) % VALID_MODES.length;
+  CONFIG.mode = VALID_MODES[nextIndex];
+  try {
+    window.localStorage.setItem(MODE_STORAGE_KEY, CONFIG.mode);
+  } catch {
+    // Ignore storage errors.
+  }
   freeStrum.reset();
   for (const player of players) {
     player.strum.reset();
     player.pinching = false;
   }
   freeStrings.cancelActive();
+  resetTablaSession();
   freePinching = false;
   freePrevWrist = null;
   freeSmoothSpeed = 0;
@@ -529,14 +967,15 @@ function switchMode() {
     audio.fadeOutAll(0.05);
     audio.setAllVibrato(0);
   }
-  if (CONFIG.mode === 'free') {
+  if (CONFIG.mode !== 'hands') {
     twoPlayerMode = false;
   }
-  if (audio) {
+  if (audio && CONFIG.mode !== 'tabla') {
     audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
     if (CONFIG.split) audio.preloadSplitVoices(getPreloadFreqsForMode());
   }
   syncTwoPlayerButton();
+  syncModeUi();
   syncSplitUi(true);
 }
 
@@ -547,6 +986,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'd' || e.key === 'D') {
     debugOverlay = !debugOverlay;
+  } else if (e.key === 't' || e.key === 'T') {
+    toggleThekaLoop();
   } else if (e.key === 'v' || e.key === 'V') {
     toggleSplitVoices();
   } else if (e.key === 'i' || e.key === 'I') {
@@ -804,6 +1245,281 @@ function recordPluckTiming(pluckStartMs) {
   }
 }
 
+function getTablaPads(w, h) {
+  const dayan = {
+    drum: 'dayan',
+    x: 0.72 * w,
+    y: 0.5 * h,
+    r: 0.16 * w,
+  };
+  const bayanR = 0.2 * w;
+  const bayanX = 0.29 * w;
+  const bayanY = 0.5 * h;
+  const bayan = {
+    drum: 'bayan',
+    x: bayanX,
+    y: bayanY,
+    r: bayanR,
+    syahiX: bayanX + 0.28 * bayanR,
+    syahiY: bayanY + 0.2 * bayanR,
+    syahiR: 0.3 * bayanR,
+  };
+  return { dayan, bayan };
+}
+
+function assignTablaHandIds(hands, w) {
+  const sorted = [...hands].sort((a, b) => a[0].x - b[0].x);
+  if (sorted.length === 1) {
+    return [{ id: sorted[0][0].x < w / 2 ? 'L' : 'R', hand: sorted[0] }];
+  }
+  return sorted.map((hand, i) => {
+    if (i === 0) return { id: 'L', hand };
+    if (i === 1) return { id: 'R', hand };
+    return { id: i % 2 === 0 ? `L${Math.floor(i / 2) + 1}` : `R${Math.floor(i / 2) + 1}`, hand };
+  });
+}
+
+function triggerTablaHitAt(x, y, velocity, controllerId, nowMs, maxR = 1) {
+  const { dayan, bayan } = getTablaPads(stageWidth, stageHeight);
+  const dDayan = Math.hypot(x - dayan.x, y - dayan.y);
+  const rDayan = dDayan / dayan.r;
+  const dBayan = Math.hypot(x - bayan.x, y - bayan.y);
+  const rBayan = dBayan / bayan.r;
+
+  let pad = null;
+  let rNorm = Infinity;
+  if (rDayan <= maxR) {
+    pad = dayan;
+    rNorm = Math.min(rDayan, 1);
+  } else if (rBayan <= maxR) {
+    pad = bayan;
+    rNorm = Math.min(rBayan, 1);
+  }
+  if (!pad) return null;
+
+  let stroke;
+  if (pad.drum === 'dayan') {
+    if (rNorm < 0.22) {
+      if (tablaLastCentreMs === 0 || nowMs - tablaLastCentreMs > 600) {
+        tablaTiReFlip = false;
+      }
+      stroke = dayanStroke(rNorm, tablaTiReFlip);
+      tablaTiReFlip = !tablaTiReFlip;
+      tablaLastCentreMs = nowMs;
+    } else {
+      stroke = dayanStroke(rNorm, false);
+    }
+  } else {
+    stroke = bayanStroke(rNorm);
+  }
+
+  const source = audio ? audio.playStroke(stroke, velocity) : null;
+  if (stroke === 'ge') {
+    if (tablaActiveMeend) {
+      audio?.releaseStroke(tablaActiveMeend.source);
+      tablaActiveMeend = null;
+    }
+    if (source) {
+      tablaActiveMeend = {
+        source,
+        controllerId,
+        startMs: nowMs,
+        d0: Math.hypot(x - bayan.syahiX, y - bayan.syahiY),
+        semitones: 0,
+      };
+    }
+  }
+
+  tablaRings.push({ x: pad.x, y: pad.y, baseR: pad.r, t0: nowMs });
+  if (tablaRings.length > 16) tablaRings.shift();
+  tablaFx.emitSparks(x, y, 0, -1, velocity * 1000, 72);
+  tablaFx.addFlash(x, y, nowMs, 0.75);
+
+  if (pad.drum === 'dayan') {
+    tablaLastDayan = { stroke, ms: nowMs };
+  } else {
+    tablaLastBayan = { stroke, ms: nowMs };
+  }
+
+  let display = stroke.toUpperCase();
+  if (
+    tablaLastDayan.stroke &&
+    tablaLastBayan.stroke &&
+    Math.abs(tablaLastDayan.ms - tablaLastBayan.ms) <= 60
+  ) {
+    if (tablaLastDayan.stroke === 'na' && tablaLastBayan.stroke === 'ge') {
+      display = 'DHA';
+    } else if (tablaLastDayan.stroke === 'tin' && tablaLastBayan.stroke === 'ge') {
+      display = 'DHIN';
+    } else {
+      display = `${tablaLastDayan.stroke.toUpperCase()}+${tablaLastBayan.stroke.toUpperCase()}`;
+    }
+  }
+  tablaHudLabel = display;
+  tablaHudLabelUntil = nowMs + 800;
+  lastNoteName = display;
+  return stroke;
+}
+
+function updateTablaHands(hands, detected, w, h, nowMs) {
+  if (!detected && !(hands.length === 0 && tablaHands.size > 0)) return;
+
+  const { dayan, bayan } = getTablaPads(w, h);
+  const seenIds = new Set();
+
+  for (const { id, hand } of assignTablaHandIds(hands, w)) {
+    seenIds.add(id);
+    const raw = hand[8];
+    let st = tablaHands.get(id);
+    if (!st) {
+      st = {
+        id,
+        smooth: { x: raw.x, y: raw.y },
+        prevY: raw.y,
+        prevMs: nowMs,
+        vy: 0,
+        armed: true,
+        rearmAtMs: 0,
+      };
+      tablaHands.set(id, st);
+      continue;
+    }
+
+    st.smooth.x += CONFIG.smoothing * (raw.x - st.smooth.x);
+    st.smooth.y += CONFIG.smoothing * (raw.y - st.smooth.y);
+    if (nowMs > st.prevMs) {
+      const dt = (nowMs - st.prevMs) / 1000;
+      const instVy = (st.smooth.y - st.prevY) / dt / w;
+      st.vy += 0.5 * (instVy - st.vy);
+      st.prevY = st.smooth.y;
+      st.prevMs = nowMs;
+    }
+
+    if (!st.armed && (nowMs >= st.rearmAtMs || st.vy < -0.3)) {
+      st.armed = true;
+    }
+
+    if (st.armed && st.vy > CONFIG.tabla.hitSpeed) {
+      const inDayan = Math.hypot(st.smooth.x - dayan.x, st.smooth.y - dayan.y) <= 1.05 * dayan.r;
+      const inBayan = Math.hypot(st.smooth.x - bayan.x, st.smooth.y - bayan.y) <= 1.05 * bayan.r;
+      if (inDayan || inBayan) {
+        const span = Math.max(1e-6, CONFIG.tabla.fullSpeed - CONFIG.tabla.hitSpeed);
+        const norm = Math.max(0, Math.min(1, (st.vy - CONFIG.tabla.hitSpeed) / span));
+        const velocity = 0.25 + 0.75 * norm;
+        st.armed = false;
+        st.rearmAtMs = nowMs + CONFIG.tabla.rearmMs;
+        triggerTablaHitAt(st.smooth.x, st.smooth.y, velocity, id, nowMs, 1.05);
+      }
+    }
+  }
+
+  for (const id of tablaHands.keys()) {
+    if (!seenIds.has(id)) {
+      tablaHands.delete(id);
+    }
+  }
+}
+
+function updateTablaMeend(w, h, nowMs) {
+  if (!tablaActiveMeend) return;
+  const { bayan } = getTablaPads(w, h);
+  const tip =
+    tablaActiveMeend.controllerId === 'pointer'
+      ? tablaPointer
+      : tablaHands.get(tablaActiveMeend.controllerId)?.smooth;
+  const elapsedMs = nowMs - tablaActiveMeend.startMs;
+  const inside = tip && Math.hypot(tip.x - bayan.x, tip.y - bayan.y) <= 1.05 * bayan.r;
+
+  if (inside && elapsedMs < 1200) {
+    const d = Math.hypot(tip.x - bayan.syahiX, tip.y - bayan.syahiY);
+    const semitones = Math.max(0, Math.min(7, ((tablaActiveMeend.d0 - d) / (0.8 * bayan.r)) * 7));
+    tablaActiveMeend.semitones = semitones;
+    audio?.bendStroke(tablaActiveMeend.source, semitones);
+  } else {
+    audio?.releaseStroke(tablaActiveMeend.source);
+    tablaActiveMeend = null;
+  }
+}
+
+function drawTablaPads(ctx, w, h, nowMs) {
+  const { dayan, bayan } = getTablaPads(w, h);
+  ctx.save();
+
+  // Dayan syahi fill (5% inside 0.45 * radius)
+  ctx.beginPath();
+  ctx.arc(dayan.x, dayan.y, 0.45 * dayan.r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.fill();
+
+  // Dayan outer + inner rings
+  for (const [scale, alpha, width] of [
+    [1, 0.55, 1.4],
+    [0.72, 0.32, 1],
+    [0.45, 0.32, 1],
+    [0.22, 0.32, 1],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(dayan.x, dayan.y, dayan.r * scale, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+
+  // Bayan syahi fill
+  ctx.beginPath();
+  ctx.arc(bayan.syahiX, bayan.syahiY, bayan.syahiR, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Bayan outer + inner ring
+  for (const [scale, alpha, width] of [
+    [1, 0.55, 1.4],
+    [0.6, 0.32, 1],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(bayan.x, bayan.y, bayan.r * scale, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+
+  // Tiny mono labels (10 px, grey)
+  ctx.font = '500 10px "JetBrains Mono", ui-monospace, Consolas, monospace';
+  ctx.fillStyle = '#8b8d84';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('NA', dayan.x, dayan.y - 0.86 * dayan.r);
+  ctx.fillText('TIN', dayan.x, dayan.y - 0.585 * dayan.r);
+  ctx.fillText('TUN', dayan.x, dayan.y - 0.335 * dayan.r);
+  ctx.fillText('TI · RE', dayan.x, dayan.y);
+  ctx.fillText('DAYAN', dayan.x, dayan.y + dayan.r + 16);
+
+  ctx.fillText('KE', bayan.x, bayan.y - 0.8 * bayan.r);
+  ctx.fillText('GE', bayan.x - 0.1 * bayan.r, bayan.y - 0.22 * bayan.r);
+  ctx.fillText('BAYAN', bayan.x, bayan.y + bayan.r + 16);
+
+  // Growing & fading lime hit rings (450 ms)
+  for (let i = tablaRings.length - 1; i >= 0; i -= 1) {
+    const ring = tablaRings[i];
+    const t = (nowMs - ring.t0) / 450;
+    if (t >= 1) {
+      tablaRings.splice(i, 1);
+      continue;
+    }
+    const radius = ring.baseR * (0.95 + 0.28 * t);
+    ctx.beginPath();
+    ctx.arc(ring.x, ring.y, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(214, 240, 74, ${(1 - t).toFixed(3)})`;
+    ctx.lineWidth = 2.5 * (1 - 0.45 * t);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function updatePlayer(player, pair, detected, w, h, now, dtSeconds) {
   if (detected && pair) {
     const nextChord = player.chordSelector.update(pair.chord[0].y, h);
@@ -928,6 +1644,8 @@ function drawHud(handCount, nowMs) {
   hudCtx.save();
 
   const isFree = CONFIG.mode === 'free';
+  const isHands = CONFIG.mode === 'hands';
+  const isTabla = CONFIG.mode === 'tabla';
   const compact = window.innerWidth <= 600;
   const fontSize = compact ? 9 : 10.5;
   hudCtx.font = `500 ${fontSize}px "JetBrains Mono", ui-monospace, Consolas, monospace`;
@@ -938,10 +1656,15 @@ function drawHud(handCount, nowMs) {
 
   const pad = 18;
   const lineH = fontSize + 7;
+  const currentTonic =
+    TABLA_TONICS.find((t) => Math.abs(t.freq - (CONFIG.tabla?.tonic ?? 329.63)) < 0.01) ??
+    TABLA_TONICS[5];
 
-  // Top-left corner: Strings n / 8 (free) or chord name(s) (hands)
+  // Top-left corner: Strings n / 8 (free), tonic (tabla), or chord name(s) (hands)
   if (isFree) {
     drawCornerPair('STRINGS', `${freeStrings.strings.length} / ${CONFIG.maxStrings}`, pad, pad, 'left');
+  } else if (isTabla) {
+    drawCornerPair('TONIC', `${currentTonic.name} · ${Math.round(currentTonic.freq)} HZ`, pad, pad, 'left');
   } else {
     const chordValue = twoPlayerMode
       ? `A ${players[0].web.visible ? getActivePreset(players[0].chordIndex).name : '--'} · B ${players[1].web.visible ? getActivePreset(players[1].chordIndex).name : '--'}`
@@ -952,8 +1675,8 @@ function drawHud(handCount, nowMs) {
   }
 
   let tlNextY = pad + lineH;
-  const anyMute = isFree ? freePinching : players.some((p) => p.pinching);
-  const anyVib = isFree ? freeVibratoCents >= 3 : players.some((p) => p.vibratoCents >= 3);
+  const anyMute = isFree ? freePinching : isHands ? players.some((p) => p.pinching) : false;
+  const anyVib = isFree ? freeVibratoCents >= 3 : isHands ? players.some((p) => p.vibratoCents >= 3) : false;
   if (anyMute || anyVib) {
     const stateText = [anyMute ? 'MUTE' : '', anyVib ? 'VIBRATO' : ''].filter(Boolean).join(' · ');
     hudCtx.textAlign = 'left';
@@ -981,17 +1704,19 @@ function drawHud(handCount, nowMs) {
     }
   }
 
-  // Top-right corner: instrument short name + mode + RTT (hidden at <= 600 px)
+  // Top-right corner: instrument/tonic + mode + RTT (hidden at <= 600 px)
   const currentInst = INSTRUMENTS.find((inst) => inst.id === selectedInstrumentId) ?? INSTRUMENTS[0];
   if (!compact) {
     const modeLabel = isFree
-      ? 'FREE'
-      : `HANDS · ${CONFIG.tuningMode.toUpperCase()}${twoPlayerMode ? ' · 2P' : ''}`;
-    drawCornerPair('MODE', `${modeLabel} · ${currentInst.short}`, w - pad, pad, 'right');
+      ? `FREE · ${currentInst.short}`
+      : isTabla
+        ? `TABLA · ${currentTonic.name}`
+        : `HANDS · ${CONFIG.tuningMode.toUpperCase()}${twoPlayerMode ? ' · 2P' : ''} · ${currentInst.short}`;
+    drawCornerPair('MODE', modeLabel, w - pad, pad, 'right');
     if (netRttMs !== null) {
       drawCornerPair('RTT', `${netRttMs} MS`, w - pad, pad + lineH, 'right');
     }
-  } else {
+  } else if (!isTabla) {
     drawCornerPair('INST', currentInst.short, pad, tlNextY, 'left');
   }
 
@@ -1025,21 +1750,53 @@ function drawHud(handCount, nowMs) {
   hudCtx.fillStyle = hasR ? '#d6f04a' : '#8b8d84';
   hudCtx.fillText('R', hx, hy);
 
-  // Bottom-right corner: FPS (plus LOW when bloom is disabled)
+  // Bottom-right corner: LOOP label when playing, and FPS (plus LOW when bloom is disabled)
+  if (theka?.isPlaying()) {
+    drawCornerPair('LOOP', `${thekaState.name.toUpperCase()} ${thekaState.bpm}`, w - pad, h - pad - lineH, 'right');
+  }
   const fpsText = `${detectFps} / ${renderFps}${CONFIG.bloom ? '' : ' · LOW'}`;
   drawCornerPair('FPS', fpsText, w - pad, h - pad, 'right');
 
   // Show frosted HTML guide card or 'SHOW BOTH HANDS' prompt in hands mode
   const showGuide = isFree
     ? freePluckCount === 0 || (introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS)
-    : pluckCount === 0 && introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS;
+    : isHands
+      ? pluckCount === 0 && introStartMs > 0 && nowMs - introStartMs < INTRO_DURATION_MS
+      : false;
   syncGuideCard(isFree, showGuide);
 
-  if (!isFree && !showGuide && !players.some((p) => p.web.visible)) {
+  if (isHands && !showGuide && !players.some((p) => p.web.visible)) {
     hudCtx.textAlign = 'center';
     hudCtx.textBaseline = 'top';
     hudCtx.fillStyle = '#8b8d84';
     hudCtx.fillText('SHOW BOTH HANDS', w / 2, pad);
+  }
+
+  if (isTabla && nowMs < tablaHudLabelUntil && tablaHudLabel) {
+    hudCtx.save();
+    hudCtx.font = `500 ${compact ? 16 : 22}px "JetBrains Mono", ui-monospace, Consolas, monospace`;
+    hudCtx.textAlign = 'center';
+    hudCtx.textBaseline = 'top';
+    hudCtx.fillStyle = '#d6f04a';
+    hudCtx.fillText(tablaHudLabel, w / 2, pad);
+    hudCtx.restore();
+  }
+
+  if (isTabla && tablaActiveMeend) {
+    const { bayan } = getTablaPads(w, h);
+    hudCtx.save();
+    hudCtx.fillStyle = '#d6f04a';
+    const stText = `+${Math.round(tablaActiveMeend.semitones)} st`;
+    if (compact) {
+      hudCtx.textAlign = 'center';
+      hudCtx.textBaseline = 'bottom';
+      hudCtx.fillText(stText, bayan.x, bayan.y - bayan.r - 10);
+    } else {
+      hudCtx.textAlign = 'left';
+      hudCtx.textBaseline = 'middle';
+      hudCtx.fillText(stText, bayan.x + bayan.r + 10, bayan.y);
+    }
+    hudCtx.restore();
   }
 
   if (nowMs < skeletonToastUntil) {
@@ -1096,7 +1853,7 @@ function drawHud(handCount, nowMs) {
     }
   }
 
-  if (debugOverlay && !isFree) {
+  if (debugOverlay && isHands) {
     for (const player of players) {
       if (!player.web.visible) continue;
       for (let j = 0; j < player.web.strumTips.length; j += 1) {
@@ -1219,6 +1976,12 @@ function drawFrame() {
     for (let i = 0; i < players.length; i += 1) {
       updatePlayer(players[i], assignedPairs[i], detected, w, h, now, dtSeconds);
     }
+  } else if (CONFIG.mode === 'tabla') {
+    pinchStates = [];
+    freePinching = false;
+    updateTablaHands(detectedHands, detected, w, h, now);
+    updateTablaMeend(w, h, now);
+    tablaFx.update(dtSeconds);
   } else {
     if (detected || (detectedHands.length === 0 && pinchStates.length > 0)) {
       pinchStates = pinch.update(detectedHands, now, w);
@@ -1340,6 +2103,10 @@ function drawFrame() {
     for (const player of players) {
       player.fx.draw(fxCtx, player.web, now);
     }
+  } else if (CONFIG.mode === 'tabla') {
+    drawTablaPads(fxCtx, w, h, now);
+    tablaFx.drawFlashes(fxCtx, now);
+    tablaFx.drawSparks(fxCtx);
   } else {
     drawFreeStrings(fxCtx, freeStrings, freeFx.activeVibrations);
     if (CONFIG.split && freeStrings.strings.length > 0) {
@@ -1363,7 +2130,9 @@ function drawFrame() {
     remoteFx.hasActive ||
     (CONFIG.mode === 'hands'
       ? players.some((p) => p.fx.hasActive)
-      : freeFx.hasActive);
+      : CONFIG.mode === 'tabla'
+        ? tablaFx.hasActive || tablaRings.length > 0
+        : freeFx.hasActive);
 
   bloomA.hidden = !CONFIG.bloom;
   bloomB.hidden = !CONFIG.bloom;
@@ -1470,11 +2239,7 @@ function attachAudioResumeFallback() {
   document.addEventListener('keydown', resumeOnGesture, { once: true });
 }
 
-startBtn.addEventListener('click', async () => {
-  if (starting) return;
-  starting = true;
-
-  // Synchronously create AudioContext at the top of the click handler before any await.
+function createAudioCtxSync() {
   if (!audioCtx) {
     try {
       audioCtx = new AudioContext({ latencyHint: 'interactive' });
@@ -1483,6 +2248,128 @@ startBtn.addEventListener('click', async () => {
       audioCtxInitError = err;
     }
   }
+}
+
+async function initAudioEngine() {
+  if (audio) return;
+  if (audioCtxInitError) throw audioCtxInitError;
+  await audioCtx.resume();
+  audio = createAudio(audioCtx);
+  audio.setInstrument(selectedInstrumentId);
+  audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
+  if (CONFIG.split) {
+    audio.preloadSplitVoices(getPreloadFreqsForMode());
+  }
+  for (const player of players) {
+    player.voice = audio.createPlayer(player.id);
+    player.voice.setTuning(getActivePreset(player.chordIndex).freqs);
+  }
+  recordDest = audioCtx.createMediaStreamDestination();
+  audio.compressor.connect(recordDest);
+  drums = createDrums(audioCtx, audio.compressor);
+  drums.setBpm(Number(bpmRange.value));
+  theka = audio.createTheka();
+  theka.onBeat((beatIdx) => {
+    highlightThekaBeat(beatIdx);
+  });
+  net = createNetJam({
+    allowedFreqs: [...new Set([...ALL_PRELOAD_FREQS, ...ALL_FREE_FREQS])],
+    onRemotePluck(freq, velocity) {
+      audio.playFrequency(freq, velocity);
+      const idx = remoteHitCount % 5;
+      remoteHitCount += 1;
+      if (players[0].web.visible) {
+        remoteFx.spawn(idx, players[0].web, velocity, 280);
+      } else {
+        const w = fxCanvas.width || 1280;
+        const h = fxCanvas.height || 720;
+        const y = h * (0.35 + idx * 0.08);
+        remoteFx.spawnPoints({ x: w * 0.25, y }, { x: w * 0.75, y }, velocity, 280);
+      }
+    },
+    onStatus(text) {
+      jamStatus.textContent = text;
+    },
+    onRtt(rtt) {
+      netRttMs = rtt;
+    },
+  });
+  drumBar.hidden = false;
+  syncTwoPlayerButton();
+}
+
+function stagePointFromEvent(e) {
+  const rect = stage.getBoundingClientRect();
+  return {
+    x: e.clientX - rect.left,
+    y: e.clientY - rect.top,
+  };
+}
+
+stage.addEventListener('pointerdown', (e) => {
+  if (CONFIG.mode !== 'tabla') return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.target.closest('button, select, input, textarea, #jamPanel')) return;
+
+  const { x, y } = stagePointFromEvent(e);
+  tablaPointer = { id: e.pointerId, x, y };
+  try {
+    stage.setPointerCapture(e.pointerId);
+  } catch {
+    // Ignore capture errors on synthetic events.
+  }
+
+  const now = performance.now();
+  if (audio) {
+    if (audioCtx?.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    triggerTablaHitAt(x, y, 0.85, 'pointer', now, 1);
+  } else {
+    createAudioCtxSync();
+    const hadHit = triggerTablaHitAt(x, y, 0.85, 'pointer', now, 1);
+    if (hadHit) {
+      initAudioEngine()
+        .then(() => {
+          if (!audio) return;
+          const src = audio.playStroke(hadHit, 0.85);
+          if (hadHit === 'ge' && src && tablaPointer) {
+            const { bayan } = getTablaPads(stageWidth, stageHeight);
+            tablaActiveMeend = {
+              source: src,
+              controllerId: 'pointer',
+              startMs: performance.now(),
+              d0: Math.hypot(tablaPointer.x - bayan.syahiX, tablaPointer.y - bayan.syahiY),
+              semitones: 0,
+            };
+          }
+        })
+        .catch(() => {});
+    }
+  }
+});
+
+stage.addEventListener('pointermove', (e) => {
+  if (!tablaPointer || e.pointerId !== tablaPointer.id) return;
+  const pt = stagePointFromEvent(e);
+  tablaPointer.x = pt.x;
+  tablaPointer.y = pt.y;
+});
+
+function endTablaPointer(e) {
+  if (!tablaPointer || e.pointerId !== tablaPointer.id) return;
+  tablaPointer = null;
+}
+
+stage.addEventListener('pointerup', endTablaPointer);
+stage.addEventListener('pointercancel', endTablaPointer);
+
+startBtn.addEventListener('click', async () => {
+  if (starting) return;
+  starting = true;
+
+  // Synchronously create AudioContext at the top of the click handler before any await.
+  createAudioCtxSync();
 
   msg.textContent = '';
   startBtn.disabled = true;
@@ -1532,50 +2419,12 @@ startBtn.addEventListener('click', async () => {
     }
 
     startBtn.hidden = true;
+    startPressed = true;
 
     // Step 2: Sound (keep going if sound fails so camera and hand tracking still start)
     if (!audio) {
       try {
-        if (audioCtxInitError) throw audioCtxInitError;
-        await audioCtx.resume();
-        audio = createAudio(audioCtx);
-        audio.setInstrument(selectedInstrumentId);
-        audio.preload(getPreloadFreqsForMode(), [selectedInstrumentId]);
-        if (CONFIG.split) {
-          audio.preloadSplitVoices(getPreloadFreqsForMode());
-        }
-        for (const player of players) {
-          player.voice = audio.createPlayer(player.id);
-          player.voice.setTuning(getActivePreset(player.chordIndex).freqs);
-        }
-        recordDest = audioCtx.createMediaStreamDestination();
-        audio.compressor.connect(recordDest);
-        drums = createDrums(audioCtx, audio.compressor);
-        drums.setBpm(Number(bpmRange.value));
-        net = createNetJam({
-          allowedFreqs: [...new Set([...ALL_PRELOAD_FREQS, ...ALL_FREE_FREQS])],
-          onRemotePluck(freq, velocity) {
-            audio.playFrequency(freq, velocity);
-            const idx = remoteHitCount % 5;
-            remoteHitCount += 1;
-            if (players[0].web.visible) {
-              remoteFx.spawn(idx, players[0].web, velocity, 280);
-            } else {
-              const w = fxCanvas.width || 1280;
-              const h = fxCanvas.height || 720;
-              const y = h * (0.35 + idx * 0.08);
-              remoteFx.spawnPoints({ x: w * 0.25, y }, { x: w * 0.75, y }, velocity, 280);
-            }
-          },
-          onStatus(text) {
-            jamStatus.textContent = text;
-          },
-          onRtt(rtt) {
-            netRttMs = rtt;
-          },
-        });
-        drumBar.hidden = false;
-        syncTwoPlayerButton();
+        await initAudioEngine();
         console.log('[start] sound ok');
       } catch (err) {
         console.error('[start] sound failed', err);
@@ -1623,4 +2472,5 @@ startBtn.addEventListener('click', async () => {
   }
 });
 
+syncModeUi();
 syncSplitUi(true);
