@@ -236,18 +236,8 @@ button:disabled {
 
 #drumBar[hidden],
 #instBar[hidden],
-#splitBtn[hidden],
-#tablaModeBar[hidden] {
+#splitBtn[hidden] {
   display: none;
-}
-
-#tablaModeBar {
-  width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 0.5rem;
 }
 
 #instBar,

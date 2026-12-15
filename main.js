@@ -30,8 +30,6 @@ const jamBtn = document.getElementById('jamBtn');
 const instBar = document.getElementById('instBar');
 const splitBtn = document.getElementById('splitBtn');
 const splitPanel = document.getElementById('splitPanel');
-const tablaModeBar = document.getElementById('tablaModeBar');
-const tablaModeTonic = document.getElementById('tablaModeTonic');
 const tablaBtn = document.getElementById('tablaBtn');
 const tablaPanel = document.getElementById('tablaPanel');
 const tablaBols = document.getElementById('tablaBols');
@@ -348,56 +346,29 @@ for (const bol of TABLA_TEST_BOLS) {
 }
 
 for (const item of TABLA_TONICS) {
-  const label = `${item.name} · ${Math.round(item.freq)} Hz`;
-  const opt1 = document.createElement('option');
-  opt1.value = String(item.freq);
-  opt1.textContent = label;
-  tablaTonicSelect.appendChild(opt1);
-
-  const opt2 = document.createElement('option');
-  opt2.value = String(item.freq);
-  opt2.textContent = label;
-  tablaModeTonic.appendChild(opt2);
+  const opt = document.createElement('option');
+  opt.value = String(item.freq);
+  opt.textContent = `${item.name} · ${Math.round(item.freq)} Hz`;
+  tablaTonicSelect.appendChild(opt);
 }
-
-function syncTablaTonicSelects(freq) {
-  const val = String(freq);
-  tablaTonicSelect.value = val;
-  tablaModeTonic.value = val;
-}
-
-function saveTablaTonicFallback(freq) {
-  const match = TABLA_TONICS.find((t) => Math.abs(t.freq - freq) < 0.01);
-  if (!match) return CONFIG.tabla?.tonic ?? 329.63;
-  CONFIG.tabla = { ...(CONFIG.tabla || {}), tonic: match.freq };
-  try {
-    window.localStorage.setItem('airguitar.tabla.tonic', String(match.freq));
-  } catch {
-    // Ignore storage errors.
-  }
-  return match.freq;
-}
-
-syncTablaTonicSelects(CONFIG.tabla?.tonic ?? 329.63);
+tablaTonicSelect.value = String(CONFIG.tabla?.tonic ?? 329.63);
 
 tablaTonicSelect.addEventListener('change', () => {
   if (!audio) {
-    syncTablaTonicSelects(CONFIG.tabla?.tonic ?? 329.63);
+    tablaTonicSelect.value = String(CONFIG.tabla?.tonic ?? 329.63);
     return;
   }
   const applied = audio.setTablaTonic(Number(tablaTonicSelect.value));
-  syncTablaTonicSelects(applied);
+  tablaTonicSelect.value = String(applied);
 });
 
-tablaModeTonic.addEventListener('change', () => {
-  const val = Number(tablaModeTonic.value);
-  const applied = audio ? audio.setTablaTonic(val) : saveTablaTonicFallback(val);
-  syncTablaTonicSelects(applied);
-});
-
+let tablaPanelOpen = false;
 tablaBtn.addEventListener('click', () => {
-  tablaPanel.hidden = !tablaPanel.hidden;
-  tablaBtn.setAttribute('aria-pressed', String(!tablaPanel.hidden));
+  tablaPanelOpen = !tablaPanelOpen;
+  if (CONFIG.mode !== 'tabla') {
+    tablaPanel.hidden = !tablaPanelOpen;
+    tablaBtn.setAttribute('aria-pressed', String(tablaPanelOpen));
+  }
 });
 
 function loadSavedTheka() {
@@ -843,9 +814,7 @@ const pinch = createPinch(CONFIG);
 const freeStrings = createFreeStrings(CONFIG);
 const freeStrum = createStrumDetector(CONFIG);
 const freeFx = createFx();
-const tablaFx = createFx();
 const freeTipSmooth = new Map();
-const tablaHands = new Map();
 const tablaRings = [];
 const pluckLatencies = [];
 const detectToSoundLatencies = [];
@@ -892,12 +861,8 @@ let remoteHitCount = 0;
 let netRttMs = null;
 let tablaTiReFlip = false;
 let tablaLastCentreMs = 0;
-let tablaLastDayan = { stroke: '', ms: -Infinity };
-let tablaLastBayan = { stroke: '', ms: -Infinity };
 let tablaHudLabel = '';
 let tablaHudLabelUntil = 0;
-let tablaActiveMeend = null;
-let tablaPointer = null; // { id, x, y }
 
 // 1-second rolling counters so HUD readouts stay readable instead of jittering every frame.
 let fpsWindowStart = 0;
@@ -927,21 +892,16 @@ function syncModeUi() {
   if (isTabla) {
     splitPanel.hidden = true;
     syncGuideCard(false, false);
+    tablaPanel.hidden = false;
+    tablaBtn.setAttribute('aria-pressed', 'true');
+  } else {
+    tablaPanel.hidden = !tablaPanelOpen;
+    tablaBtn.setAttribute('aria-pressed', String(tablaPanelOpen));
   }
-  tablaModeBar.hidden = !isTabla;
   if (isTabla && !loopStarted) {
     loopStarted = true;
     requestAnimationFrame(drawFrame);
   }
-}
-
-function resetTablaSession() {
-  if (tablaActiveMeend) {
-    audio?.releaseStroke(tablaActiveMeend.source);
-    tablaActiveMeend = null;
-  }
-  tablaHands.clear();
-  tablaPointer = null;
 }
 
 function switchMode() {
@@ -959,7 +919,6 @@ function switchMode() {
     player.pinching = false;
   }
   freeStrings.cancelActive();
-  resetTablaSession();
   freePinching = false;
   freePrevWrist = null;
   freeSmoothSpeed = 0;
@@ -1268,178 +1227,47 @@ function getTablaPads(w, h) {
   return { dayan, bayan };
 }
 
-function assignTablaHandIds(hands, w) {
-  const sorted = [...hands].sort((a, b) => a[0].x - b[0].x);
-  if (sorted.length === 1) {
-    return [{ id: sorted[0][0].x < w / 2 ? 'L' : 'R', hand: sorted[0] }];
-  }
-  return sorted.map((hand, i) => {
-    if (i === 0) return { id: 'L', hand };
-    if (i === 1) return { id: 'R', hand };
-    return { id: i % 2 === 0 ? `L${Math.floor(i / 2) + 1}` : `R${Math.floor(i / 2) + 1}`, hand };
-  });
-}
-
-function triggerTablaHitAt(x, y, velocity, controllerId, nowMs, maxR = 1) {
+function handleTablaPointerHit(x, y, nowMs) {
   const { dayan, bayan } = getTablaPads(stageWidth, stageHeight);
-  const dDayan = Math.hypot(x - dayan.x, y - dayan.y);
-  const rDayan = dDayan / dayan.r;
-  const dBayan = Math.hypot(x - bayan.x, y - bayan.y);
-  const rBayan = dBayan / bayan.r;
+  const rDayan = Math.hypot(x - dayan.x, y - dayan.y) / dayan.r;
+  const rBayan = Math.hypot(x - bayan.x, y - bayan.y) / bayan.r;
 
   let pad = null;
-  let rNorm = Infinity;
-  if (rDayan <= maxR) {
+  let r = Infinity;
+  if (rDayan <= 1) {
     pad = dayan;
-    rNorm = Math.min(rDayan, 1);
-  } else if (rBayan <= maxR) {
+    r = rDayan;
+  } else if (rBayan <= 1) {
     pad = bayan;
-    rNorm = Math.min(rBayan, 1);
+    r = rBayan;
   }
   if (!pad) return null;
 
   let stroke;
   if (pad.drum === 'dayan') {
-    if (rNorm < 0.22) {
+    if (r < 0.22) {
       if (tablaLastCentreMs === 0 || nowMs - tablaLastCentreMs > 600) {
         tablaTiReFlip = false;
       }
-      stroke = dayanStroke(rNorm, tablaTiReFlip);
+      stroke = dayanStroke(r, tablaTiReFlip);
       tablaTiReFlip = !tablaTiReFlip;
       tablaLastCentreMs = nowMs;
     } else {
-      stroke = dayanStroke(rNorm, false);
+      stroke = dayanStroke(r, false);
     }
   } else {
-    stroke = bayanStroke(rNorm);
+    stroke = bayanStroke(r);
   }
 
-  const source = audio ? audio.playStroke(stroke, velocity) : null;
-  if (stroke === 'ge') {
-    if (tablaActiveMeend) {
-      audio?.releaseStroke(tablaActiveMeend.source);
-      tablaActiveMeend = null;
-    }
-    if (source) {
-      tablaActiveMeend = {
-        source,
-        controllerId,
-        startMs: nowMs,
-        d0: Math.hypot(x - bayan.syahiX, y - bayan.syahiY),
-        semitones: 0,
-      };
-    }
-  }
-
+  audio.playStroke(stroke, 0.85);
   tablaRings.push({ x: pad.x, y: pad.y, baseR: pad.r, t0: nowMs });
   if (tablaRings.length > 16) tablaRings.shift();
-  tablaFx.emitSparks(x, y, 0, -1, velocity * 1000, 72);
-  tablaFx.addFlash(x, y, nowMs, 0.75);
 
-  if (pad.drum === 'dayan') {
-    tablaLastDayan = { stroke, ms: nowMs };
-  } else {
-    tablaLastBayan = { stroke, ms: nowMs };
-  }
-
-  let display = stroke.toUpperCase();
-  if (
-    tablaLastDayan.stroke &&
-    tablaLastBayan.stroke &&
-    Math.abs(tablaLastDayan.ms - tablaLastBayan.ms) <= 60
-  ) {
-    if (tablaLastDayan.stroke === 'na' && tablaLastBayan.stroke === 'ge') {
-      display = 'DHA';
-    } else if (tablaLastDayan.stroke === 'tin' && tablaLastBayan.stroke === 'ge') {
-      display = 'DHIN';
-    } else {
-      display = `${tablaLastDayan.stroke.toUpperCase()}+${tablaLastBayan.stroke.toUpperCase()}`;
-    }
-  }
-  tablaHudLabel = display;
+  const label = stroke.toUpperCase();
+  tablaHudLabel = label;
   tablaHudLabelUntil = nowMs + 800;
-  lastNoteName = display;
+  lastNoteName = label;
   return stroke;
-}
-
-function updateTablaHands(hands, detected, w, h, nowMs) {
-  if (!detected && !(hands.length === 0 && tablaHands.size > 0)) return;
-
-  const { dayan, bayan } = getTablaPads(w, h);
-  const seenIds = new Set();
-
-  for (const { id, hand } of assignTablaHandIds(hands, w)) {
-    seenIds.add(id);
-    const raw = hand[8];
-    let st = tablaHands.get(id);
-    if (!st) {
-      st = {
-        id,
-        smooth: { x: raw.x, y: raw.y },
-        prevY: raw.y,
-        prevMs: nowMs,
-        vy: 0,
-        armed: true,
-        rearmAtMs: 0,
-      };
-      tablaHands.set(id, st);
-      continue;
-    }
-
-    st.smooth.x += CONFIG.smoothing * (raw.x - st.smooth.x);
-    st.smooth.y += CONFIG.smoothing * (raw.y - st.smooth.y);
-    if (nowMs > st.prevMs) {
-      const dt = (nowMs - st.prevMs) / 1000;
-      const instVy = (st.smooth.y - st.prevY) / dt / w;
-      st.vy += 0.5 * (instVy - st.vy);
-      st.prevY = st.smooth.y;
-      st.prevMs = nowMs;
-    }
-
-    if (!st.armed && (nowMs >= st.rearmAtMs || st.vy < -0.3)) {
-      st.armed = true;
-    }
-
-    if (st.armed && st.vy > CONFIG.tabla.hitSpeed) {
-      const inDayan = Math.hypot(st.smooth.x - dayan.x, st.smooth.y - dayan.y) <= 1.05 * dayan.r;
-      const inBayan = Math.hypot(st.smooth.x - bayan.x, st.smooth.y - bayan.y) <= 1.05 * bayan.r;
-      if (inDayan || inBayan) {
-        const span = Math.max(1e-6, CONFIG.tabla.fullSpeed - CONFIG.tabla.hitSpeed);
-        const norm = Math.max(0, Math.min(1, (st.vy - CONFIG.tabla.hitSpeed) / span));
-        const velocity = 0.25 + 0.75 * norm;
-        st.armed = false;
-        st.rearmAtMs = nowMs + CONFIG.tabla.rearmMs;
-        triggerTablaHitAt(st.smooth.x, st.smooth.y, velocity, id, nowMs, 1.05);
-      }
-    }
-  }
-
-  for (const id of tablaHands.keys()) {
-    if (!seenIds.has(id)) {
-      tablaHands.delete(id);
-    }
-  }
-}
-
-function updateTablaMeend(w, h, nowMs) {
-  if (!tablaActiveMeend) return;
-  const { bayan } = getTablaPads(w, h);
-  const tip =
-    tablaActiveMeend.controllerId === 'pointer'
-      ? tablaPointer
-      : tablaHands.get(tablaActiveMeend.controllerId)?.smooth;
-  const elapsedMs = nowMs - tablaActiveMeend.startMs;
-  const inside = tip && Math.hypot(tip.x - bayan.x, tip.y - bayan.y) <= 1.05 * bayan.r;
-
-  if (inside && elapsedMs < 1200) {
-    const d = Math.hypot(tip.x - bayan.syahiX, tip.y - bayan.syahiY);
-    const semitones = Math.max(0, Math.min(7, ((tablaActiveMeend.d0 - d) / (0.8 * bayan.r)) * 7));
-    tablaActiveMeend.semitones = semitones;
-    audio?.bendStroke(tablaActiveMeend.source, semitones);
-  } else {
-    audio?.releaseStroke(tablaActiveMeend.source);
-    tablaActiveMeend = null;
-  }
 }
 
 function drawTablaPads(ctx, w, h, nowMs) {
@@ -1711,7 +1539,7 @@ function drawHud(handCount, nowMs) {
     const modeLabel = isFree
       ? `FREE · ${currentInst.short}`
       : isTabla
-        ? `TABLA · ${currentTonic.name}`
+        ? 'TABLA'
         : `HANDS · ${CONFIG.tuningMode.toUpperCase()}${twoPlayerMode ? ' · 2P' : ''} · ${currentInst.short}`;
     drawCornerPair('MODE', modeLabel, w - pad, pad, 'right');
     if (netRttMs !== null) {
@@ -1780,23 +1608,6 @@ function drawHud(handCount, nowMs) {
     hudCtx.textBaseline = 'top';
     hudCtx.fillStyle = '#d6f04a';
     hudCtx.fillText(tablaHudLabel, w / 2, pad);
-    hudCtx.restore();
-  }
-
-  if (isTabla && tablaActiveMeend) {
-    const { bayan } = getTablaPads(w, h);
-    hudCtx.save();
-    hudCtx.fillStyle = '#d6f04a';
-    const stText = `+${Math.round(tablaActiveMeend.semitones)} st`;
-    if (compact) {
-      hudCtx.textAlign = 'center';
-      hudCtx.textBaseline = 'bottom';
-      hudCtx.fillText(stText, bayan.x, bayan.y - bayan.r - 10);
-    } else {
-      hudCtx.textAlign = 'left';
-      hudCtx.textBaseline = 'middle';
-      hudCtx.fillText(stText, bayan.x + bayan.r + 10, bayan.y);
-    }
     hudCtx.restore();
   }
 
@@ -1980,9 +1791,6 @@ function drawFrame() {
   } else if (CONFIG.mode === 'tabla') {
     pinchStates = [];
     freePinching = false;
-    updateTablaHands(detectedHands, detected, w, h, now);
-    updateTablaMeend(w, h, now);
-    tablaFx.update(dtSeconds);
   } else {
     if (detected || (detectedHands.length === 0 && pinchStates.length > 0)) {
       pinchStates = pinch.update(detectedHands, now, w);
@@ -2106,8 +1914,6 @@ function drawFrame() {
     }
   } else if (CONFIG.mode === 'tabla') {
     drawTablaPads(fxCtx, w, h, now);
-    tablaFx.drawFlashes(fxCtx, now);
-    tablaFx.drawSparks(fxCtx);
   } else {
     drawFreeStrings(fxCtx, freeStrings, freeFx.activeVibrations);
     if (CONFIG.split && freeStrings.strings.length > 0) {
@@ -2132,7 +1938,7 @@ function drawFrame() {
     (CONFIG.mode === 'hands'
       ? players.some((p) => p.fx.hasActive)
       : CONFIG.mode === 'tabla'
-        ? tablaFx.hasActive || tablaRings.length > 0
+        ? tablaRings.length > 0
         : freeFx.hasActive);
 
   bloomA.hidden = !CONFIG.bloom;
@@ -2307,63 +2113,17 @@ function stagePointFromEvent(e) {
   };
 }
 
-stage.addEventListener('pointerdown', (e) => {
-  if (CONFIG.mode !== 'tabla') return;
+stage.addEventListener('pointerdown', async (e) => {
+  if (CONFIG.mode !== 'tabla' || !startPressed || !audio || !audioCtx) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   if (e.target.closest('button, select, input, textarea, #jamPanel')) return;
 
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+  }
   const { x, y } = stagePointFromEvent(e);
-  tablaPointer = { id: e.pointerId, x, y };
-  try {
-    stage.setPointerCapture(e.pointerId);
-  } catch {
-    // Ignore capture errors on synthetic events.
-  }
-
-  const now = performance.now();
-  if (audio) {
-    if (audioCtx?.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-    triggerTablaHitAt(x, y, 0.85, 'pointer', now, 1);
-  } else {
-    createAudioCtxSync();
-    const hadHit = triggerTablaHitAt(x, y, 0.85, 'pointer', now, 1);
-    if (hadHit) {
-      initAudioEngine()
-        .then(() => {
-          if (!audio) return;
-          const src = audio.playStroke(hadHit, 0.85);
-          if (hadHit === 'ge' && src && tablaPointer) {
-            const { bayan } = getTablaPads(stageWidth, stageHeight);
-            tablaActiveMeend = {
-              source: src,
-              controllerId: 'pointer',
-              startMs: performance.now(),
-              d0: Math.hypot(tablaPointer.x - bayan.syahiX, tablaPointer.y - bayan.syahiY),
-              semitones: 0,
-            };
-          }
-        })
-        .catch(() => {});
-    }
-  }
+  handleTablaPointerHit(x, y, performance.now());
 });
-
-stage.addEventListener('pointermove', (e) => {
-  if (!tablaPointer || e.pointerId !== tablaPointer.id) return;
-  const pt = stagePointFromEvent(e);
-  tablaPointer.x = pt.x;
-  tablaPointer.y = pt.y;
-});
-
-function endTablaPointer(e) {
-  if (!tablaPointer || e.pointerId !== tablaPointer.id) return;
-  tablaPointer = null;
-}
-
-stage.addEventListener('pointerup', endTablaPointer);
-stage.addEventListener('pointercancel', endTablaPointer);
 
 startBtn.addEventListener('click', async () => {
   if (starting) return;

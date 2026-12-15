@@ -97,11 +97,8 @@ export const CONFIG = {
     tailSeconds: 0.04,
     minTailPx: 2,
   },
-  // Tabla modal synthesis tuning (B3..G#4, default E4 329.63 Hz) and strike detector.
+  // Tabla modal synthesis tuning (B3..G#4, default E4 329.63 Hz).
   tabla: {
     tonic: 329.63,
-    hitSpeed: 0.55,
-    fullSpeed: 1.6,
-    rearmMs: 120,
   },
 };

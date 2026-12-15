@@ -30,6 +30,6 @@ Then open `http://localhost:8000` and click **Start camera**.
 
 - **Free mode (default):** Pinch with both hands and pull apart to stretch a string (`up to 8`), release to commit, grab near an end to move/snap, and flick any finger across it to play E minor pentatonic notes mapped by string length.
 - **Hands mode:** Left hand height picks the chord (`Em`, `G`, `C`, `D`) and right-hand fingers strum the 5 dashed strings; **2P: On/Off** enables 4-hand duet play.
-- **Tabla mode:** Strike downward onto the **Bayan** (`GE` inner / `KE` outer) or **Dayan** (`TI · RE` center alternating every hit, `TUN`, `TIN`, `NA` outer) with either index fingertip or mouse/touch; slide toward the dark Bayan syahi patch after hitting `GE` to bend pitch up (`meend`), hit both drums together for `DHA`/`DHIN`, and choose the **Tonic** (`B3`–`G#4`, default `E4 · 330 Hz`) below the stage.
+- **Tabla mode:** Shows the **Bayan** (`GE` inner / `KE` outer) and **Dayan** (`TI · RE` center alternating every hit, `TUN`, `TIN`, `NA` outer) drums; press **Start camera**, then click or tap either drum to play strokes and pick a **Tonic** (`B3`–`G#4`, default `E4 · 330 Hz`) in the Tabla sounds panel.
 - **Palm mute & vibrato:** Pinching your left thumb and index finger damps active voices; waving your right wrist adds 5.5 Hz pitch vibrato.
 - **Drums / Record / Jam:** Start synthesized lookahead drums (`90`–`120` BPM), export a composite `.webm` clip (`air-guitar-jam.webm`), or share copy-paste WebRTC data-channel plucks.
