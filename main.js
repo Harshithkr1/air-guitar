@@ -5,6 +5,7 @@ import { createStrumDetector } from './strum.js';
 import { createAudio, TABLA_TONICS, scheduleBeats } from './audio.js';
 import { RECIPES, renderStroke, dayanStroke, bayanStroke, BOLS, THEKAS } from './tabla.js';
 import { createTablaHands, meendSemitones } from './tablaHands.js';
+import { DEFAULT_LAYOUT, sanitizeLayout, createTablaGrab } from './tablaLayout.js';
 import { INSTRUMENTS, renderNote } from './instruments.js';
 import { createDrums } from './drums.js';
 import { createFx } from './fx.js';
@@ -156,6 +157,7 @@ const INTRO_DURATION_MS = 15000;
 const INSTRUMENT_STORAGE_KEY = 'airguitar.instrument';
 const VOICES_STORAGE_KEY = 'airguitar.voices';
 const SKELETON_STORAGE_KEY = 'airguitar.skeleton';
+const TABLA_LAYOUT_STORAGE_KEY = 'airguitar.tabla.layout';
 const MODE_STORAGE_KEY = 'airguitar.mode';
 const THEKA_STORAGE_KEY = 'airguitar.theka';
 const SKELETON_STYLES = ['off', 'demo', 'mono'];
@@ -896,6 +898,22 @@ let tablaTiReFlip = false;
 let tablaLastCentreMs = 0;
 let tablaHudLabel = '';
 let tablaHudLabelUntil = 0;
+function loadTablaLayout() {
+  try {
+    return sanitizeLayout(JSON.parse(window.localStorage.getItem(TABLA_LAYOUT_STORAGE_KEY)));
+  } catch {
+    return sanitizeLayout(null);
+  }
+}
+function saveTablaLayout() {
+  try {
+    window.localStorage.setItem(TABLA_LAYOUT_STORAGE_KEY, JSON.stringify(tablaLayout));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+const tablaLayout = loadTablaLayout(); // { dayan: {fx, fy}, bayan: {fx, fy} } as fractions of the stage
+const tablaGrab = createTablaGrab(); // pinch a drum to pick it up and move it
 const tablaHands = createTablaHands(CONFIG.tablaHands);
 let tablaLastHit = null; // { src, stroke } of the most recent drum hit, so meend can bend it
 let tablaMeend = null; // { handId, src, d0, untilMs } while a bayan pitch glide is active
@@ -968,6 +986,7 @@ function switchMode(target) {
   }
   freeStrum.reset();
   tablaHands.reset();
+  tablaGrab.reset();
   endTablaMeend();
   for (const player of players) {
     player.strum.reset();
@@ -1018,6 +1037,13 @@ window.addEventListener('keydown', (e) => {
       window.localStorage.setItem(SKELETON_STORAGE_KEY, CONFIG.skeleton);
     } catch {
       // Ignore storage errors.
+    }
+  } else if (e.key === 'r' || e.key === 'R') {
+    if (CONFIG.mode === 'tabla') {
+      Object.assign(tablaLayout, sanitizeLayout(DEFAULT_LAYOUT));
+      tablaGrab.reset();
+      saveTablaLayout();
+      console.log('[tabla]', 'layout reset');
     }
   } else if (e.key === 'l' || e.key === 'L') {
     CONFIG.detectBoost = !CONFIG.detectBoost;
@@ -1269,13 +1295,13 @@ function recordPluckTiming(pluckStartMs) {
 function getTablaPads(w, h) {
   const dayan = {
     drum: 'dayan',
-    x: 0.72 * w,
-    y: 0.5 * h,
+    x: tablaLayout.dayan.fx * w,
+    y: tablaLayout.dayan.fy * h,
     r: 0.16 * w,
   };
   const bayanR = 0.2 * w;
-  const bayanX = 0.29 * w;
-  const bayanY = 0.5 * h;
+  const bayanX = tablaLayout.bayan.fx * w;
+  const bayanY = tablaLayout.bayan.fy * h;
   const bayan = {
     drum: 'bayan',
     x: bayanX,
@@ -1409,6 +1435,16 @@ function drawTablaPads(ctx, w, h, nowMs) {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
+  }
+
+  // A drum that is being carried by a pinch gets a thick lime rim.
+  for (const drum of tablaGrab.grabbedDrums()) {
+    const pad = drum === 'dayan' ? dayan : bayan;
+    ctx.beginPath();
+    ctx.arc(pad.x, pad.y, pad.r * 1.04, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(214, 240, 74, 0.95)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
   }
 
   // Growing & fading lime hit rings (450 ms)
@@ -1886,7 +1922,16 @@ function drawFrame() {
   } else if (CONFIG.mode === 'tabla') {
     pinchStates = [];
     freePinching = false;
-    if (detected) updateTablaHands(w, h, now);
+    if (detected) {
+      // Pinch (thumb + index) over a drum picks it up; open the hand to put it down. Pinching hands never strike.
+      const tablaPinches = pinch.update(detectedHands, now, w);
+      const moved = tablaGrab.update(tablaPinches, tablaLayout, w, h);
+      if (moved.released) saveTablaLayout();
+      const blocked = new Set(
+        tablaPinches.filter((p) => p.pinching || p.sinceEndMs < (CONFIG.postPinchQuietMs ?? 250)).map((p) => p.id)
+      );
+      updateTablaHands(w, h, now, blocked);
+    }
   } else {
     if (detected || (detectedHands.length === 0 && pinchStates.length > 0)) {
       pinchStates = pinch.update(detectedHands, now, w);
@@ -2160,10 +2205,10 @@ function endTablaMeend() {
 
 // Hand strikes: a fast downward index fingertip over a drum plays that zone. A Ge hit can then be glided up (meend)
 // by moving the striking palm toward the syahi dot (the dark spot) of the bayan.
-function updateTablaHands(w, h, now) {
+function updateTablaHands(w, h, now, blocked = null) {
   if (!audio || !audioCtx || !startPressed) return;
   const pads = getTablaPads(w, h);
-  const res = tablaHands.update(detectedHands, now, pads, w);
+  const res = tablaHands.update(detectedHands, now, pads, w, blocked);
   for (const ev of res.hits) {
     const stroke = handleTablaPointerHit(ev.x, ev.y, now, { velocity: ev.velocity });
     console.log('[tabla]', 'hand hit', stroke, ev.drum, ev.velocity.toFixed(2));

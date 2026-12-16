@@ -37,7 +37,7 @@ export function createTablaHands(options = {}) {
     return null;
   }
 
-  function update(hands, nowMs, pads, W) {
+  function update(hands, nowMs, pads, W, blockedIds = null) {
     const hits = [];
     const seenHands = [];
     const seenIds = new Set();
@@ -65,6 +65,13 @@ export function createTablaHands(options = {}) {
       st.t = nowMs;
       st.frames += 1;
       const speed = st.vy / W; // positive = moving down the screen
+
+      // A hand that is pinching (moving a drum) or just let go never strikes, and must slow down before it can again.
+      if (blockedIds && blockedIds.has(id)) {
+        st.armed = false;
+        st.lastHitMs = nowMs;
+        continue;
+      }
 
       if (!st.armed) {
         if (speed < cfg.rearmSpeed && nowMs - st.lastHitMs >= cfg.rearmMs) st.armed = true;
